@@ -7,6 +7,7 @@ require (
 	k8s.io/api v0.37.0
 	k8s.io/apimachinery v0.37.0
 	sigs.k8s.io/network-policy-api v0.3.1
+	sigs.k8s.io/yaml v1.6.0
 )
 
 require (
