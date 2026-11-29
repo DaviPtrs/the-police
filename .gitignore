@@ -1,0 +1,3 @@
+# Local access to the kind cluster: docker/kind/kubectl settings and the kubeconfig kind writes.
+.env
+.kubeconfig
