@@ -2,7 +2,12 @@ module github.com/DaviPtrs/the-police
 
 go 1.27.4
 
-require k8s.io/apimachinery v0.37.0
+require (
+	github.com/google/go-cmp v0.7.0
+	k8s.io/api v0.37.0
+	k8s.io/apimachinery v0.37.0
+	sigs.k8s.io/network-policy-api v0.3.1
+)
 
 require (
 	github.com/fxamacker/cbor/v2 v2.9.1 // indirect
