@@ -1,0 +1,110 @@
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+)
+
+// WorkloadSelector picks one side of an isolation: a namespace and the pods selected within it.
+type WorkloadSelector struct {
+	// namespace holding the workload, matched by name. The name label cannot be changed, so a tenant
+	// cannot move its namespace out of an isolation by relabelling it.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	Namespace string `json:"namespace"`
+
+	// podSelector selects the pods within the namespace. An empty selector selects every pod.
+	// +required
+	PodSelector metav1.LabelSelector `json:"podSelector"`
+
+	// evictExistingPods evicts this side's pods once the isolation is enforced, so connections opened
+	// before the isolation are dropped. Only pods that a controller recreates are evicted.
+	// +optional
+	EvictExistingPods bool `json:"evictExistingPods,omitempty"`
+}
+
+// NetworkIsolationSpec names two workloads that must not exchange any traffic.
+type NetworkIsolationSpec struct {
+	// a is one side of the isolation.
+	// +required
+	A WorkloadSelector `json:"a"`
+
+	// b is the other side of the isolation.
+	// +required
+	B WorkloadSelector `json:"b"`
+
+	// enabled turns the isolation off when false. Deleting the resource also turns it off.
+	// +optional
+	// +kubebuilder:default=true
+	Enabled bool `json:"enabled"`
+}
+
+// NetworkIsolationStatus is the observed state of a NetworkIsolation.
+type NetworkIsolationStatus struct {
+	// observedGeneration is the spec generation the status describes.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// evictedGeneration is the spec generation whose pods were already evicted.
+	// +optional
+	EvictedGeneration int64 `json:"evictedGeneration,omitempty"`
+
+	// conditions describe the current state. Ready is true when both policies exist and the enforcer
+	// is available on every node.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Cluster,shortName=netiso
+// +kubebuilder:printcolumn:name="A",type=string,JSONPath=`.spec.a.namespace`
+// +kubebuilder:printcolumn:name="B",type=string,JSONPath=`.spec.b.namespace`
+// +kubebuilder:printcolumn:name="Enabled",type=boolean,JSONPath=`.spec.enabled`
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+
+// NetworkIsolation blocks all traffic between two workloads while it exists and is enabled.
+type NetworkIsolation struct {
+	metav1.TypeMeta `json:",inline"`
+
+	// +optional
+	metav1.ObjectMeta `json:"metadata,omitzero"`
+
+	// +required
+	Spec NetworkIsolationSpec `json:"spec"`
+
+	// +optional
+	Status NetworkIsolationStatus `json:"status,omitzero"`
+}
+
+// +kubebuilder:object:root=true
+
+// NetworkIsolationList contains a list of NetworkIsolation.
+type NetworkIsolationList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitzero"`
+	Items           []NetworkIsolation `json:"items"`
+}
+
+// Condition type and reasons used in NetworkIsolation status.
+const (
+	ConditionReady = "Ready"
+
+	ReasonEnforced            = "Enforced"
+	ReasonDisabled            = "Disabled"
+	ReasonEnforcerUnavailable = "EnforcerUnavailable"
+	ReasonProtectedNamespace  = "ProtectedNamespace"
+	ReasonInvalidSpec         = "InvalidSpec"
+	ReasonApplyFailed         = "ApplyFailed"
+)
+
+func init() {
+	SchemeBuilder.Register(func(s *runtime.Scheme) error {
+		s.AddKnownTypes(SchemeGroupVersion, &NetworkIsolation{}, &NetworkIsolationList{})
+		return nil
+	})
+}
