@@ -1,0 +1,72 @@
+package v1alpha1
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+func validSpec() NetworkIsolationSpec {
+	return NetworkIsolationSpec{
+		A: WorkloadSelector{Namespace: "tenant-a", PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "gateway"}}},
+		B: WorkloadSelector{Namespace: "tenant-b", PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "dashboard"}}},
+	}
+}
+
+func TestEnabledDefaultsToTrue(t *testing.T) {
+	ctx := context.Background()
+	// Unstructured, so the request really omits the field, as a YAML manifest would.
+	iso := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "the-police.io/v1alpha1",
+		"kind":       "NetworkIsolation",
+		"metadata":   map[string]any{"name": "enabled-omitted"},
+		"spec": map[string]any{
+			"a": map[string]any{"namespace": "tenant-a", "podSelector": map[string]any{}},
+			"b": map[string]any{"namespace": "tenant-b", "podSelector": map[string]any{}},
+		},
+	}}
+	if err := k8sClient.Create(ctx, iso); err != nil {
+		t.Fatal(err)
+	}
+
+	var got NetworkIsolation
+	if err := k8sClient.Get(ctx, client.ObjectKey{Name: "enabled-omitted"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Spec.Enabled {
+		t.Error("spec.enabled should default to true when omitted")
+	}
+}
+
+// A false written by the Go client must stay false. With omitempty on the field, the client would
+// drop it and the API server default would turn the isolation back on.
+func TestEnabledFalseIsKept(t *testing.T) {
+	ctx := context.Background()
+	iso := &NetworkIsolation{ObjectMeta: metav1.ObjectMeta{Name: "enabled-false"}, Spec: validSpec()}
+	iso.Spec.Enabled = false
+	if err := k8sClient.Create(ctx, iso); err != nil {
+		t.Fatal(err)
+	}
+
+	var got NetworkIsolation
+	if err := k8sClient.Get(ctx, client.ObjectKey{Name: "enabled-false"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Spec.Enabled {
+		t.Error("spec.enabled=false was stored as true")
+	}
+}
+
+func TestEmptyNamespaceIsRejected(t *testing.T) {
+	iso := &NetworkIsolation{ObjectMeta: metav1.ObjectMeta{Name: "empty-namespace"}, Spec: validSpec()}
+	iso.Spec.A.Namespace = ""
+
+	err := k8sClient.Create(context.Background(), iso)
+	if err == nil || !strings.Contains(err.Error(), "spec.a.namespace") {
+		t.Errorf("Create() error = %v, want a validation error on spec.a.namespace", err)
+	}
+}

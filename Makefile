@@ -1,4 +1,6 @@
 CONTROLLER_GEN = go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
+SETUP_ENVTEST = go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.3
+ENVTEST_K8S_VERSION = 1.37.0
 
 .PHONY: generate
 generate:
@@ -9,7 +11,7 @@ generate:
 test:
 	go vet ./...
 	@test -z "$$(gofmt -l .)" || { gofmt -l .; echo "files above are not gofmt-ed"; exit 1; }
-	go test ./...
+	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./...
 
 .PHONY: kind-up
 kind-up:
