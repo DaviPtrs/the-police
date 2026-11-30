@@ -112,6 +112,8 @@ cleanup() {
   fi
   $K delete netiso e2e-ab e2e-stream --ignore-not-found >/dev/null 2>&1 || true
   $K -n e2e-b delete networkpolicy allow-a --ignore-not-found >/dev/null 2>&1 || true
+  $K delete -f ../examples/isolation.yaml --ignore-not-found >/dev/null 2>&1 || true
+  $K delete -f ../examples/tenants.yaml --ignore-not-found --wait=false >/dev/null 2>&1 || true
   if [ "${KEEP:-}" != 1 ]; then
     $K delete -f e2e-workloads.yaml --ignore-not-found --wait=false >/dev/null 2>&1 || true
   fi
@@ -176,6 +178,11 @@ if ! until_state blocked e2e-a "$A" tcp "$B_FAR_IP:8080"; then
 fi
 matrix blocked
 
+echo "=== a policy deleted by hand comes back"
+$K delete "$CNP/the-police-e2e-ab-a" >/dev/null
+if $K wait "$CNP/the-police-e2e-ab-a" --for=create --timeout=30s >/dev/null 2>&1; then got=restored; else got=missing; fi
+check "the-police-e2e-ab-a" "$got" restored
+
 echo "=== known limit: a NodePort reached through another node is not isolated"
 expect open "a -> b, NodePort via the control-plane node" e2e-a "$A" tcp "$CP_IP:30081"
 
@@ -211,6 +218,24 @@ $K -n kube-system patch ds kube-network-policies --type=json \
 $K -n kube-system rollout status ds/kube-network-policies --timeout=180s >/dev/null
 expect_reason e2e-ab Enforced
 
+# Checked before the failover below, while the pod that evicted pods and recorded events still runs:
+# a denied event is only a log line, so no probe would notice it.
+echo "=== the operator serves metrics, has one leader and has hit no permission error"
+# Every replica serves leader_election_master_status; only the leader runs controllers and serves
+# the reconcile metrics, and the Service can answer from either.
+if $K get --raw "/api/v1/namespaces/the-police-station/services/the-police-metrics:metrics/proxy/metrics" |
+  grep -q '^leader_election_master_status'; then got=served; else got=missing; fi
+check "metrics through the Service" "$got" served
+leaders=0
+for p in $($K -n the-police-station get pods -l app.kubernetes.io/name=the-police -o jsonpath='{.items[*].metadata.name}'); do
+  status=$($K get --raw "/api/v1/namespaces/the-police-station/pods/$p:8080/proxy/metrics" |
+    awk '/^leader_election_master_status/ {print $2}')
+  leaders=$((leaders + ${status:-0}))
+done
+check "replicas reporting themselves leader" "$leaders" 1
+forbidden=$($K -n the-police-station logs -l app.kubernetes.io/name=the-police --tail=-1 | grep -ci forbidden || true)
+check "permission errors in the operator logs" "$forbidden" 0
+
 echo "=== another replica takes the lease over when the leader goes away"
 leader=$($K -n the-police-station get lease the-police -o jsonpath='{.spec.holderIdentity}')
 $K -n the-police-station delete pod "${leader%%_*}" --wait=false >/dev/null
@@ -244,6 +269,14 @@ expect open "a -> b once the garbage collector removed the policies" e2e-a "$A" 
 $K scale $OPERATOR --replicas="$OPERATOR_REPLICAS" >/dev/null
 # shellcheck disable=SC2086 # OPERATOR holds the namespace flag and the deployment.
 $K rollout status $OPERATOR --timeout=120s >/dev/null
+
+echo "=== the examples in the README still deploy"
+$K apply -f ../examples/tenants.yaml >/dev/null
+for d in tenant-a/gateway tenant-b/dashboard tenant-b/other tenant-c/client; do
+  $K -n "${d%/*}" rollout status "deployment/${d#*/}" --timeout=120s >/dev/null
+done
+$K apply -f ../examples/isolation.yaml >/dev/null
+expect_reason gateway-dashboard Enforced
 
 echo
 if [ "$failures" -gt 0 ]; then
