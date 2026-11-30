@@ -4,6 +4,10 @@ GOLANGCI_LINT = go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2
 ACTIONLINT = go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 # zizmor 1.33.1, pinned by digest. It only gets .github, read-only, with no network.
 ZIZMOR = ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516
+GOVULNCHECK = go run golang.org/x/vuln/cmd/govulncheck@v1.10.0
+# gitleaks v8.30.1 and grype v0.122.1, pinned by digest.
+GITLEAKS = zricethezav/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+GRYPE = anchore/grype@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c
 ENVTEST_K8S_VERSION = 1.37.0
 IMAGE = the-police/operator:dev
 
@@ -24,6 +28,18 @@ lint:
 	$(GOLANGCI_LINT) run
 	$(ACTIONLINT)
 	docker run --rm --network none -v "$(CURDIR)/.github:/repo/.github:ro" $(ZIZMOR) --offline /repo
+
+# gitleaks reads the repo with no network; safe.directory is needed because the mounted repo belongs
+# to another user. grype gets only the image tarball, never the repo or the docker socket.
+.PHONY: security
+security: build
+	$(GOVULNCHECK) ./...
+	docker run --rm --network none -v "$(CURDIR):/repo:ro" \
+		-e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+		$(GITLEAKS) git /repo --redact --no-banner
+	mkdir -p .scan
+	docker save $(IMAGE) -o .scan/image.tar
+	docker run --rm -v "$(CURDIR)/.scan:/scan:ro" $(GRYPE) docker-archive:/scan/image.tar --fail-on high
 
 .PHONY: kind-up
 kind-up:

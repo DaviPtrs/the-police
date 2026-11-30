@@ -1,3 +1,5 @@
 # Local access to the kind cluster: docker/kind/kubectl settings and the kubeconfig kind writes.
 .env
 .kubeconfig
+# Image tarball that make security writes for grype.
+.scan/
