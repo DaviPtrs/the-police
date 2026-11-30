@@ -8,6 +8,8 @@ GOVULNCHECK = go run golang.org/x/vuln/cmd/govulncheck@v1.10.0
 # gitleaks v8.30.1 and grype v0.122.1, pinned by digest.
 GITLEAKS = zricethezav/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
 GRYPE = anchore/grype@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c
+# trivy 0.76.2, pinned by digest: an immutable release, published long after the compromised 0.69.4-0.69.6.
+TRIVY = ghcr.io/aquasecurity/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
 ENVTEST_K8S_VERSION = 1.37.0
 IMAGE = the-police/operator:dev
 
@@ -29,17 +31,19 @@ lint:
 	$(ACTIONLINT)
 	docker run --rm --network none -v "$(CURDIR)/.github:/repo/.github:ro" $(ZIZMOR) --offline /repo
 
-# gitleaks reads the repo with no network; safe.directory is needed because the mounted repo belongs
-# to another user. grype gets only the image tarball, never the repo or the docker socket.
+# gitleaks and trivy config read the repo with no network; safe.directory is needed because the
+# mounted repo belongs to another user. Offline, trivy config uses the checks built into its pinned
+# version and logs that it falls back to them. The agent manifest is skipped: it is upstream, and
+# hostNetwork and privileged are what it needs to program each node.
 .PHONY: security
 security: build
 	$(GOVULNCHECK) ./...
 	docker run --rm --network none -v "$(CURDIR):/repo:ro" \
 		-e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
 		$(GITLEAKS) git /repo --redact --no-banner
-	mkdir -p .scan
-	docker save $(IMAGE) -o .scan/image.tar
-	docker run --rm -v "$(CURDIR)/.scan:/scan:ro" $(GRYPE) docker-archive:/scan/image.tar --fail-on high
+	docker run --rm --network none -v "$(CURDIR):/repo:ro" $(TRIVY) config --skip-check-update \
+		--skip-files hack/kube-network-policies.yaml --exit-code 1 --severity HIGH,CRITICAL /repo
+	./hack/scan-image.sh $(IMAGE) $(GRYPE) $(TRIVY)
 
 .PHONY: kind-up
 kind-up:
