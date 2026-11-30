@@ -1,0 +1,30 @@
+# Keeps the pinned versions current: Go modules, action SHAs and the Dockerfile base image digests.
+# The cooldown skips releases younger than a week, so a compromised release is likely caught upstream
+# before it lands here. Security updates are not delayed. The tools pinned in the Makefile are updated
+# by hand.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    # The Kubernetes modules and controller-runtime only work at matching versions.
+    groups:
+      go-modules:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
