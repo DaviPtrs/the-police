@@ -95,7 +95,7 @@ func TestPlanRequests(t *testing.T) {
 			p := &containerPlanner{name: "app"}
 			p.planRequests(tt.resources, defaults)
 
-			if diff := cmp.Diff(tt.wantChanges, changeStrings(p.changes), cmpopts.EquateEmpty()); diff != "" {
+			if diff := cmp.Diff(tt.wantChanges, asStrings(p.changes), cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("changes mismatch (-want +got):\n%s", diff)
 			}
 			if diff := cmp.Diff(tt.wantFindings, findingCodes(p.findings), cmpopts.EquateEmpty()); diff != "" {
@@ -264,7 +264,7 @@ func TestPlanSecurityContext(t *testing.T) {
 
 			p := planContainer(quiet("app", tt.security), pod, tt.identities, tt.mode, defaults)
 
-			if diff := cmp.Diff(tt.wantChanges, changeStrings(p.changes), cmpopts.EquateEmpty()); diff != "" {
+			if diff := cmp.Diff(tt.wantChanges, asStrings(p.changes), cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("changes mismatch (-want +got):\n%s", diff)
 			}
 			if diff := cmp.Diff(tt.wantFindings, findingCodes(p.findings), cmpopts.EquateEmpty()); diff != "" {
@@ -343,14 +343,6 @@ func runningAs(container string, uid int64) corev1.ContainerStatus {
 
 func podReporting(statuses ...corev1.ContainerStatus) corev1.Pod {
 	return corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: statuses}}
-}
-
-func changeStrings(changes []Change) []string {
-	var lines []string
-	for _, c := range changes {
-		lines = append(lines, c.String())
-	}
-	return lines
 }
 
 func findingCodes(findings []Finding) []string {

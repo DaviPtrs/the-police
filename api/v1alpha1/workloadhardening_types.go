@@ -100,6 +100,12 @@ type WorkloadResult struct {
 	Skipped string `json:"skipped,omitempty"`
 }
 
+// Reasons of the Ready condition of a WorkloadHardening, besides ReasonApplyFailed.
+const (
+	ReasonPreviewed = "Previewed"
+	ReasonApplied   = "Applied"
+)
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName=harden

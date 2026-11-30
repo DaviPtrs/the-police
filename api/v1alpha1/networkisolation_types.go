@@ -107,7 +107,8 @@ type NetworkIsolationList struct {
 	Items           []NetworkIsolation `json:"items"`
 }
 
-// Condition type and reasons used in NetworkIsolation status.
+// Condition type and reasons used in NetworkIsolation status. WorkloadHardening uses ConditionReady
+// and ReasonApplyFailed too.
 const (
 	ConditionReady = "Ready"
 

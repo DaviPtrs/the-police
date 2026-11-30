@@ -21,6 +21,7 @@ import (
 
 	"github.com/DaviPtrs/the-police/api/v1alpha1"
 	"github.com/DaviPtrs/the-police/internal/config"
+	"github.com/DaviPtrs/the-police/internal/hardening"
 	"github.com/DaviPtrs/the-police/internal/isolation"
 )
 
@@ -125,6 +126,15 @@ func run(opts options) error {
 		return fmt.Errorf("setting up the NetworkIsolation controller: %w", err)
 	}
 
+	hardeningReconciler := &hardening.Reconciler{
+		Client: mgr.GetClient(),
+		Reader: mgr.GetAPIReader(),
+		Config: cfg,
+	}
+	if err := hardeningReconciler.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("setting up the WorkloadHardening controller: %w", err)
+	}
+
 	// Liveness only asks whether the process answers: a restart would not make a cache sync faster.
 	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {
 		return fmt.Errorf("adding the liveness check: %w", err)
@@ -142,6 +152,7 @@ func run(opts options) error {
 
 	ctrl.Log.Info("Starting the operator", "namespace", namespace, "protectedNamespaces", cfg.ProtectedNamespaces,
 		"isolationPriority", cfg.Isolation.Priority, "enforcer", isolationReconciler.Enforcer,
+		"hardeningDefaultRequests", cfg.Hardening.DefaultRequests,
 		"metricsAddress", metricsAddress, "probeAddress", probeAddress)
 	return mgr.Start(ctrl.SetupSignalHandler())
 }

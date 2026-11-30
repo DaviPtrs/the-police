@@ -1,0 +1,258 @@
+package hardening
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+
+	"github.com/DaviPtrs/the-police/api/v1alpha1"
+	"github.com/DaviPtrs/the-police/internal/config"
+)
+
+// maxResults caps status.workloads. The summary still counts every workload.
+const maxResults = 50
+
+// Reconciler runs each WorkloadHardening once per spec generation.
+type Reconciler struct {
+	client.Client
+	// Reader reads namespaces and workloads from the API server instead of the cache. Each apply is
+	// built from the fields the operator owns on the workload, and a stale copy would drop some.
+	Reader client.Reader
+	Config config.Config
+}
+
+// workload is a Deployment, StatefulSet or DaemonSet, with the parts hardening reads.
+type workload struct {
+	client.Object
+	kind     string
+	selector *metav1.LabelSelector
+	spec     corev1.PodSpec
+}
+
+// +kubebuilder:rbac:groups=the-police.io,resources=workloadhardenings,verbs=get;list;watch
+// +kubebuilder:rbac:groups=the-police.io,resources=workloadhardenings/status,verbs=patch
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
+// +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets;daemonsets,verbs=list;patch
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
+
+// Reconcile hardens, or previews, the workloads of one WorkloadHardening when its spec is new, and
+// records the result in its status.
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var wh v1alpha1.WorkloadHardening
+	if err := r.Get(ctx, req.NamespacedName, &wh); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	// One run per generation, like a Job: a restart of the operator must not harden again.
+	if !wh.DeletionTimestamp.IsZero() || wh.Status.ObservedGeneration == wh.Generation {
+		return ctrl.Result{}, nil
+	}
+	base := wh.DeepCopy()
+
+	results, missing, runErr := r.run(ctx, &wh)
+	setStatus(&wh, results, missing, runErr)
+
+	if err := r.Status().Patch(ctx, &wh, client.MergeFrom(base)); err != nil {
+		return ctrl.Result{}, fmt.Errorf("patching status: %w", err)
+	}
+	// A failed run keeps the old observedGeneration, so the retry runs it again. Workloads already
+	// done get the same apply, which changes nothing.
+	return ctrl.Result{}, runErr
+}
+
+// run hardens, or previews, the workloads of each namespace in the spec. A failure does not stop
+// the other namespaces and workloads; the failures are returned together.
+func (r *Reconciler) run(ctx context.Context, wh *v1alpha1.WorkloadHardening) ([]v1alpha1.WorkloadResult, []string, error) {
+	var results []v1alpha1.WorkloadResult
+	var missing []string
+	var errs []error
+	for _, name := range wh.Spec.Namespaces {
+		var namespace corev1.Namespace
+		err := r.Reader.Get(ctx, client.ObjectKey{Name: name}, &namespace)
+		if apierrors.IsNotFound(err) {
+			missing = append(missing, name)
+			continue
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("getting namespace %s: %w", name, err))
+			continue
+		}
+
+		workloads, err := r.listWorkloads(ctx, name)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("listing workloads in %s: %w", name, err))
+			continue
+		}
+		for _, w := range workloads {
+			result, err := r.harden(ctx, wh, &namespace, w)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s %s/%s: %w", w.kind, name, w.GetName(), err))
+			}
+			results = append(results, result)
+		}
+	}
+	return results, missing, errors.Join(errs...)
+}
+
+// listWorkloads returns the Deployments, StatefulSets and DaemonSets of a namespace.
+func (r *Reconciler) listWorkloads(ctx context.Context, namespace string) ([]workload, error) {
+	var deployments appsv1.DeploymentList
+	var statefulSets appsv1.StatefulSetList
+	var daemonSets appsv1.DaemonSetList
+	for _, list := range []client.ObjectList{&deployments, &statefulSets, &daemonSets} {
+		if err := r.Reader.List(ctx, list, client.InNamespace(namespace)); err != nil {
+			return nil, err
+		}
+	}
+
+	var workloads []workload
+	for i := range deployments.Items {
+		d := &deployments.Items[i]
+		workloads = append(workloads, workload{Object: d, kind: "Deployment", selector: d.Spec.Selector, spec: d.Spec.Template.Spec})
+	}
+	for i := range statefulSets.Items {
+		s := &statefulSets.Items[i]
+		workloads = append(workloads, workload{Object: s, kind: "StatefulSet", selector: s.Spec.Selector, spec: s.Spec.Template.Spec})
+	}
+	for i := range daemonSets.Items {
+		d := &daemonSets.Items[i]
+		workloads = append(workloads, workload{Object: d, kind: "DaemonSet", selector: d.Spec.Selector, spec: d.Spec.Template.Spec})
+	}
+	return workloads, nil
+}
+
+// harden plans one workload and applies the plan, or previews it with a dry run of the same apply.
+func (r *Reconciler) harden(ctx context.Context, wh *v1alpha1.WorkloadHardening, namespace *corev1.Namespace, w workload) (v1alpha1.WorkloadResult, error) {
+	result := v1alpha1.WorkloadResult{Kind: w.kind, Namespace: w.GetNamespace(), Name: w.GetName()}
+	if reason := skipReason(r.Config, namespace, w); reason != "" {
+		result.Skipped = reason
+		return result, nil
+	}
+
+	pods, err := r.podsOf(ctx, w)
+	if err != nil {
+		return result, err
+	}
+	plan := planPodSpec(w.spec, observedIdentities(pods), wh.Spec.Mode, r.Config.Hardening.DefaultRequests)
+	result.Findings = asStrings(plan.Findings)
+	if len(plan.Changes) == 0 {
+		return result, nil
+	}
+
+	apply, err := buildApply(w.Object, w.spec, plan)
+	if err != nil {
+		return result, err
+	}
+	dryRun := ptr.Deref(wh.Spec.DryRun, true)
+	options := []client.ApplyOption{client.FieldOwner(fieldOwner)}
+	if dryRun {
+		options = append(options, client.DryRunAll)
+	}
+	if wh.Spec.Mode == v1alpha1.ModeRestrictedOverwrite {
+		// Replacing a value someone else set means taking that field over from them.
+		options = append(options, client.ForceOwnership)
+	}
+	err = r.Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), options...)
+	if apierrors.IsConflict(err) {
+		// Another owner holds a field the plan sets, or the workload changed after it was read.
+		result.Findings = append(result.Findings, "Conflict: "+err.Error())
+		return result, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	if !dryRun {
+		log.FromContext(ctx).Info("Hardened workload", "kind", w.kind, "namespace", w.GetNamespace(), "name", w.GetName(), "changes", len(plan.Changes))
+	}
+	result.Changes = asStrings(plan.Changes)
+	return result, nil
+}
+
+// podsOf returns every pod the workload's selector matches, whatever its phase. A pod that does not
+// report its user yet, such as a new one in a rollout, must count as missing evidence.
+func (r *Reconciler) podsOf(ctx context.Context, w workload) ([]corev1.Pod, error) {
+	selector, err := metav1.LabelSelectorAsSelector(w.selector)
+	if err != nil {
+		return nil, err
+	}
+	var pods corev1.PodList
+	if err := r.List(ctx, &pods, client.InNamespace(w.GetNamespace()), client.MatchingLabelsSelector{Selector: selector}); err != nil {
+		return nil, err
+	}
+	return pods.Items, nil
+}
+
+// setStatus records the results of a run and the Ready condition that sums it up.
+func setStatus(wh *v1alpha1.WorkloadHardening, results []v1alpha1.WorkloadResult, missing []string, runErr error) {
+	wh.Status.Summary = summarize(results)
+	wh.Status.Workloads = results[:min(len(results), maxResults)]
+	wh.Status.Truncated = len(results) > maxResults
+
+	ready := metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: wh.Generation}
+	switch {
+	case runErr != nil:
+		ready.Status = metav1.ConditionFalse
+		ready.Reason = v1alpha1.ReasonApplyFailed
+		ready.Message = runErr.Error()
+	case ptr.Deref(wh.Spec.DryRun, true):
+		ready.Reason = v1alpha1.ReasonPreviewed
+		ready.Message = "dryRun is true, so nothing was changed"
+	default:
+		ready.Reason = v1alpha1.ReasonApplied
+		ready.Message = "the changes were applied"
+	}
+	if len(missing) > 0 {
+		ready.Message += "; namespaces not found: " + strings.Join(missing, ", ")
+	}
+	meta.SetStatusCondition(&wh.Status.Conditions, ready)
+
+	if runErr == nil {
+		wh.Status.ObservedGeneration = wh.Generation
+	}
+}
+
+func summarize(results []v1alpha1.WorkloadResult) v1alpha1.HardeningSummary {
+	var summary v1alpha1.HardeningSummary
+	for _, result := range results {
+		summary.Workloads++
+		if len(result.Changes) > 0 {
+			summary.Changed++
+		}
+		if result.Skipped != "" {
+			summary.Skipped++
+		}
+		// Counted one by one: gosec rejects converting len() to int32 as a possible overflow.
+		for range result.Findings {
+			summary.Findings++
+		}
+	}
+	return summary
+}
+
+func asStrings[T fmt.Stringer](items []T) []string {
+	var lines []string
+	for _, item := range items {
+		lines = append(lines, item.String())
+	}
+	return lines
+}
+
+// SetupWithManager registers the controller. It only watches WorkloadHardenings: a run happens on
+// demand, so a later change to a workload does not start one.
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&v1alpha1.WorkloadHardening{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Complete(r)
+}
