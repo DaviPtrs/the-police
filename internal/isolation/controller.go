@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,7 +29,8 @@ import (
 // Reconciler keeps the ClusterNetworkPolicies of each NetworkIsolation in line with its spec.
 type Reconciler struct {
 	client.Client
-	Config config.Config
+	Config   config.Config
+	Recorder events.EventRecorder
 
 	// Enforcer is the DaemonSet of the agent that enforces ClusterNetworkPolicies on every node.
 	Enforcer types.NamespacedName
@@ -39,9 +41,12 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=the-police.io,resources=networkisolations/finalizers,verbs=update
 // +kubebuilder:rbac:groups=policy.networking.k8s.io,resources=clusternetworkpolicies,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=apps,resources=daemonsets,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
+// +kubebuilder:rbac:groups="",resources=pods/eviction,verbs=create
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-// Reconcile applies or deletes the policies of one NetworkIsolation and reports the outcome in its
-// Ready condition.
+// Reconcile applies or deletes the policies of one NetworkIsolation, evicts its pods when asked, and
+// reports the outcome in its Ready condition.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var iso v1alpha1.NetworkIsolation
 	if err := r.Get(ctx, req.NamespacedName, &iso); err != nil {
@@ -53,56 +58,68 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	base := iso.DeepCopy()
 
-	enforceErr := r.enforce(ctx, &iso)
+	result, enforceErr := r.enforce(ctx, &iso)
 
 	// Only the status error is returned here: joined with a terminal error, it would never be retried.
 	if err := r.patchStatus(ctx, base, &iso); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, enforceErr
+	return result, enforceErr
 }
 
-// enforce does the work of one reconcile and sets the Ready condition that describes the result.
-func (r *Reconciler) enforce(ctx context.Context, iso *v1alpha1.NetworkIsolation) error {
+// enforce does the work of one reconcile, sets the Ready condition that describes the result and
+// says when to run again.
+func (r *Reconciler) enforce(ctx context.Context, iso *v1alpha1.NetworkIsolation) (ctrl.Result, error) {
 	// Turning an isolation off always works, even when its spec is invalid or a namespace is protected.
 	if !iso.Spec.Enabled {
 		if err := r.deletePolicies(ctx, iso); err != nil {
-			return err
+			return ctrl.Result{}, err
 		}
 		setReady(iso, metav1.ConditionFalse, v1alpha1.ReasonDisabled, "spec.enabled is false, the policies are deleted")
-		return nil
+		return ctrl.Result{}, nil
 	}
 
 	// Policies already applied are kept on the errors below: a bad edit must not lift a running isolation.
 	if err := validateSpec(iso.Spec); err != nil {
 		setReady(iso, metav1.ConditionFalse, v1alpha1.ReasonInvalidSpec, err.Error())
-		return reconcile.TerminalError(err)
+		return ctrl.Result{}, reconcile.TerminalError(err)
 	}
 	for _, namespace := range []string{iso.Spec.A.Namespace, iso.Spec.B.Namespace} {
 		if r.Config.IsProtected(namespace) {
 			message := fmt.Sprintf("namespace %s is protected by the operator config", namespace)
 			setReady(iso, metav1.ConditionFalse, v1alpha1.ReasonProtectedNamespace, message)
-			return reconcile.TerminalError(errors.New(message))
+			return ctrl.Result{}, reconcile.TerminalError(errors.New(message))
 		}
 	}
 
 	if err := r.applyPolicies(ctx, iso); err != nil {
 		setReady(iso, metav1.ConditionFalse, v1alpha1.ReasonApplyFailed, err.Error())
-		return err
+		return ctrl.Result{}, err
 	}
 
 	available, err := r.enforcerAvailable(ctx)
 	if err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
 	if !available {
 		message := fmt.Sprintf("the enforcer DaemonSet %s is not available on every node", r.Enforcer)
 		setReady(iso, metav1.ConditionFalse, v1alpha1.ReasonEnforcerUnavailable, message)
-		return nil
+		return ctrl.Result{}, nil
+	}
+
+	// Evicting while the agent is down on a node would let the replacement pods reconnect freely.
+	held, err := r.evictIfRequested(ctx, iso)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if held > 0 {
+		message := fmt.Sprintf("%d pods wait for eviction, held back by a PodDisruptionBudget", held)
+		setReady(iso, metav1.ConditionFalse, v1alpha1.ReasonEvictionPending, message)
+		return ctrl.Result{RequeueAfter: evictionRetryInterval}, nil
 	}
 
 	setReady(iso, metav1.ConditionTrue, v1alpha1.ReasonEnforced, "both policies are applied and the enforcer is available on every node")
-	return nil
+	return ctrl.Result{}, nil
 }
 
 // validateSpec rejects what the CRD schema lets through: a selector the enforcer cannot parse, and

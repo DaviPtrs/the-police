@@ -45,16 +45,33 @@ type NetworkIsolationStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// evictedGeneration is the spec generation whose pods were already evicted.
+	// eviction tracks the eviction of the pods that were running when the current spec took effect.
 	// +optional
-	EvictedGeneration int64 `json:"evictedGeneration,omitempty"`
+	Eviction *EvictionStatus `json:"eviction,omitempty"`
 
-	// conditions describe the current state. Ready is true when both policies exist and the enforcer
-	// is available on every node.
+	// conditions describe the current state. Ready is true when both policies exist, the enforcer is
+	// available on every node and, when asked, the pods that were running before are evicted.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// EvictionStatus records the eviction of one spec generation's pods.
+type EvictionStatus struct {
+	// generation is the spec generation the eviction belongs to. A new generation starts a new eviction.
+	// +required
+	Generation int64 `json:"generation"`
+
+	// startedAt is when the eviction began. Only pods created up to that second are evicted, so the
+	// pods that replace them, which start isolated, are left alone.
+	// +required
+	StartedAt metav1.Time `json:"startedAt"`
+
+	// completedAt is when the last pod was evicted. It stays empty while a PodDisruptionBudget holds
+	// pods back.
+	// +optional
+	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -100,6 +117,7 @@ const (
 	ReasonProtectedNamespace  = "ProtectedNamespace"
 	ReasonInvalidSpec         = "InvalidSpec"
 	ReasonApplyFailed         = "ApplyFailed"
+	ReasonEvictionPending     = "EvictionPending"
 )
 
 func init() {

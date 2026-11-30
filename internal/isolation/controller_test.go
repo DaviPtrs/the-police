@@ -2,14 +2,19 @@ package isolation
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -158,6 +163,114 @@ func TestReconcileRejectsInvalidSpec(t *testing.T) {
 	}
 }
 
+// The first reconcile of a spec generation evicts the pods that were already running. Their
+// replacements start isolated, so they stay until a spec change starts a new eviction.
+func TestReconcileEvictsOncePerGeneration(t *testing.T) {
+	r := newReconciler(t, "evicts", 2)
+	createNamespace(t, "evicts")
+	spec := tenantSpec()
+	spec.A.Namespace = "evicts"
+	spec.A.EvictExistingPods = true
+	iso := createIsolation(t, "evicts", spec)
+	old := createRunningPod(t, "evicts", "old", map[string]string{"app": "gateway"})
+
+	if err := reconcileOnce(t, r, iso); err != nil {
+		t.Fatal(err)
+	}
+	if podExists(t, old) {
+		t.Error("the pod running before the isolation was not evicted")
+	}
+
+	replacement := createRunningPod(t, "evicts", "replacement", map[string]string{"app": "gateway"})
+	if err := reconcileOnce(t, r, iso); err != nil {
+		t.Fatal(err)
+	}
+	if !podExists(t, replacement) {
+		t.Error("a second reconcile of the same generation evicted again")
+	}
+
+	base := iso.DeepCopy()
+	iso.Spec.B.PodSelector = labels("app", "worker")
+	if err := k8sClient.Patch(t.Context(), iso, client.MergeFrom(base)); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileOnce(t, r, iso); err != nil {
+		t.Fatal(err)
+	}
+	if podExists(t, replacement) {
+		t.Error("a new spec generation did not start a new eviction")
+	}
+	expectReady(t, iso, metav1.ConditionTrue, v1alpha1.ReasonEnforced)
+}
+
+// A PodDisruptionBudget can hold pods back. The isolation is not Ready until every pod that was
+// running when the eviction started is gone, and the reconcile asks to be retried meanwhile.
+func TestReconcileEvictionHeldByPDB(t *testing.T) {
+	r := newReconciler(t, "held", 2)
+	recorder := events.NewFakeRecorder(10)
+	r.Recorder = recorder
+	createNamespace(t, "held")
+	spec := tenantSpec()
+	spec.A.Namespace = "held"
+	spec.A.EvictExistingPods = true
+	iso := createIsolation(t, "held", spec)
+	free := createRunningPod(t, "held", "free", map[string]string{"app": "gateway"})
+	held := createRunningPod(t, "held", "held", map[string]string{"app": "gateway", "pdb": "on"})
+
+	pdb := &policyv1.PodDisruptionBudget{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "held", Name: "held"},
+		Spec: policyv1.PodDisruptionBudgetSpec{
+			MaxUnavailable: ptr.To(intstr.FromInt32(0)),
+			Selector:       &metav1.LabelSelector{MatchLabels: map[string]string{"pdb": "on"}},
+		},
+	}
+	if err := k8sClient.Create(t.Context(), pdb); err != nil {
+		t.Fatal(err)
+	}
+	// envtest runs no disruption controller, so the test writes its status: processed, no disruption
+	// allowed. An unprocessed budget answers 429 with Retry-After: 10, which client-go retries ten times.
+	pdb.Status = policyv1.PodDisruptionBudgetStatus{ObservedGeneration: pdb.Generation}
+	if err := k8sClient.Status().Update(t.Context(), pdb); err != nil {
+		t.Fatal(err)
+	}
+
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(iso)}
+	result, err := r.Reconcile(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RequeueAfter != evictionRetryInterval {
+		t.Errorf("RequeueAfter = %s, want %s", result.RequeueAfter, evictionRetryInterval)
+	}
+	if podExists(t, free) || !podExists(t, held) {
+		t.Error("want the free pod evicted and the held pod still running")
+	}
+	expectReady(t, iso, metav1.ConditionFalse, v1alpha1.ReasonEvictionPending)
+	select {
+	case event := <-recorder.Events:
+		if !strings.HasPrefix(event, corev1.EventTypeWarning) {
+			t.Errorf("event = %q, want a Warning", event)
+		}
+	default:
+		t.Error("no event recorded for the held pod")
+	}
+
+	if err := k8sClient.Delete(t.Context(), pdb); err != nil {
+		t.Fatal(err)
+	}
+	result, err = r.Reconcile(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RequeueAfter != 0 {
+		t.Errorf("RequeueAfter = %s after the last pod was evicted, want 0", result.RequeueAfter)
+	}
+	if podExists(t, held) {
+		t.Error("the held pod was not evicted once the PodDisruptionBudget was gone")
+	}
+	expectReady(t, iso, metav1.ConditionTrue, v1alpha1.ReasonEnforced)
+}
+
 // newReconciler returns a Reconciler whose enforcer is a DaemonSet scheduled on two nodes, with the
 // agent available on availableNodes of them.
 func newReconciler(t *testing.T, name string, availableNodes int32) *Reconciler {
@@ -191,6 +304,7 @@ func newReconciler(t *testing.T, name string, availableNodes int32) *Reconciler 
 	return &Reconciler{
 		Client:   k8sClient,
 		Config:   config.Config{Isolation: config.Isolation{Priority: testPriority}},
+		Recorder: events.NewFakeRecorder(10),
 		Enforcer: client.ObjectKeyFromObject(ds),
 	}
 }
@@ -265,4 +379,46 @@ func expectReady(t *testing.T, iso *v1alpha1.NetworkIsolation, status metav1.Con
 	if got.Status.ObservedGeneration != got.Generation {
 		t.Errorf("status.observedGeneration = %d, want %d", got.Status.ObservedGeneration, got.Generation)
 	}
+}
+
+func createNamespace(t *testing.T, name string) {
+	t.Helper()
+	if err := k8sClient.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// createRunningPod creates a running pod controlled by a ReplicaSet. envtest runs no scheduler or
+// kubelet, so the pod is never bound to a node and an eviction deletes it at once.
+func createRunningPod(t *testing.T, namespace, name string, podLabels map[string]string) *corev1.Pod {
+	t.Helper()
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: namespace,
+			Name:      name,
+			Labels:    podLabels,
+			OwnerReferences: []metav1.OwnerReference{
+				{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "gateway", UID: "gateway", Controller: ptr.To(true)},
+			},
+		},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "app"}}},
+	}
+	if err := k8sClient.Create(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+
+	pod.Status.Phase = corev1.PodRunning
+	if err := k8sClient.Status().Update(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	return pod
+}
+
+func podExists(t *testing.T, pod *corev1.Pod) bool {
+	t.Helper()
+	err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(pod), &corev1.Pod{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		t.Fatal(err)
+	}
+	return err == nil
 }

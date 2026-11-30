@@ -206,8 +206,8 @@ spec:
             properties:
               conditions:
                 description: |-
-                  conditions describe the current state. Ready is true when both policies exist and the enforcer
-                  is available on every node.
+                  conditions describe the current state. Ready is true when both policies exist, the enforcer is
+                  available on every node and, when asked, the pods that were running before are evicted.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -266,11 +266,31 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
-              evictedGeneration:
-                description: evictedGeneration is the spec generation whose pods were
-                  already evicted.
-                format: int64
-                type: integer
+              eviction:
+                description: eviction tracks the eviction of the pods that were running
+                  when the current spec took effect.
+                properties:
+                  completedAt:
+                    description: |-
+                      completedAt is when the last pod was evicted. It stays empty while a PodDisruptionBudget holds
+                      pods back.
+                    format: date-time
+                    type: string
+                  generation:
+                    description: generation is the spec generation the eviction belongs
+                      to. A new generation starts a new eviction.
+                    format: int64
+                    type: integer
+                  startedAt:
+                    description: |-
+                      startedAt is when the eviction began. Only pods created up to that second are evicted, so the
+                      pods that replace them, which start isolated, are left alone.
+                    format: date-time
+                    type: string
+                required:
+                - generation
+                - startedAt
+                type: object
               observedGeneration:
                 description: observedGeneration is the spec generation the status
                   describes.
