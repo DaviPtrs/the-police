@@ -5,8 +5,7 @@ metadata:
   labels:
     {{- include "the-police.labels" . | nindent 4 }}
 spec:
-  # Leader election lets more replicas run, but only one reconciles at a time.
-  replicas: 1
+  replicas: {{ .Values.replicas }}
   selector:
     matchLabels:
       {{- include "the-police.selectorLabels" . | nindent 6 }}

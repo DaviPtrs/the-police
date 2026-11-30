@@ -5,6 +5,9 @@ image:
   tag: dev
   pullPolicy: IfNotPresent
 
+# Only the replica holding the leader lease reconciles; the others wait to take it over.
+replicas: 2
+
 # Log verbosity: debug, info, error, or an integer for more detail.
 logLevel: info
 
