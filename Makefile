@@ -3,6 +3,8 @@ SETUP_ENVTEST = go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.
 GOLANGCI_LINT = go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 ACTIONLINT = go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 HELM = go run helm.sh/helm/v4/cmd/helm@v4.3.2
+# shellcheck v0.11.0, pinned by digest. It only gets hack/, read-only, with no network.
+SHELLCHECK = koalaman/shellcheck@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
 # zizmor 1.33.1, pinned by digest. It only gets .github, read-only, with no network.
 ZIZMOR = ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516
 GOVULNCHECK = go run golang.org/x/vuln/cmd/govulncheck@v1.10.0
@@ -37,6 +39,7 @@ lint:
 	$(ACTIONLINT)
 	$(HELM) lint --strict charts/the-police
 	docker run --rm --network none -v "$(CURDIR)/.github:/repo/.github:ro" $(ZIZMOR) --offline /repo
+	docker run --rm --network none -v "$(CURDIR)/hack:/hack:ro" -w /hack $(SHELLCHECK) $(notdir $(wildcard hack/*.sh))
 
 # gitleaks and trivy config read the repo with no network; safe.directory is needed because the
 # mounted repo belongs to another user. Offline, trivy config uses the checks built into its pinned
