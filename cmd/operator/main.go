@@ -94,7 +94,7 @@ func run(opts options) error {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
-	utilruntime.Must(policyv1beta1.AddToScheme(scheme))
+	utilruntime.Must(policyv1beta1.Install(scheme))
 
 	restConfig, err := ctrl.GetConfig()
 	if err != nil {

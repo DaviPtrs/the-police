@@ -22,7 +22,7 @@ func TestMain(m *testing.M) {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
-	utilruntime.Must(policyv1beta1.AddToScheme(scheme))
+	utilruntime.Must(policyv1beta1.Install(scheme))
 
 	cfg, stop, err := testenv.Start()
 	if err != nil {

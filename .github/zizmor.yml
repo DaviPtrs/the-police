@@ -1,0 +1,6 @@
+# Every action must be pinned by commit SHA, actions/* included: a tag can be moved to malicious code.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "*": hash-pin

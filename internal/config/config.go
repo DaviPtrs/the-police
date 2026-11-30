@@ -48,7 +48,7 @@ type Hardening struct {
 // Load reads, parses and validates the configuration file. Unknown fields are an error, so a typo in
 // the ConfigMap stops the operator at start instead of being silently ignored.
 func Load(path string) (Config, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // G304: the path is the operator's own --config flag, set by whoever deploys it.
 	if err != nil {
 		return Config{}, fmt.Errorf("reading config %s: %w", path, err)
 	}
