@@ -1,0 +1,7 @@
+# Allowlist: only the Go module reaches the build, so local files such as .env or .kubeconfig never do.
+*
+!go.mod
+!go.sum
+!api/
+!cmd/
+!internal/
