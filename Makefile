@@ -3,6 +3,7 @@ SETUP_ENVTEST = go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.
 GOLANGCI_LINT = go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 ACTIONLINT = go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 HELM = go run helm.sh/helm/v4/cmd/helm@v4.3.2
+KIND = go run sigs.k8s.io/kind@v0.33.0
 # shellcheck v0.11.0, pinned by digest. It only gets hack/, read-only, with no network.
 SHELLCHECK = koalaman/shellcheck@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
 # zizmor 1.33.1, pinned by digest. It only gets .github, read-only, with no network.
@@ -57,7 +58,7 @@ security: build
 
 .PHONY: kind-up
 kind-up:
-	./hack/kind-up.sh
+	KIND="$(KIND)" ./hack/kind-up.sh
 
 .PHONY: build
 build:
@@ -66,7 +67,7 @@ build:
 
 .PHONY: load
 load: build
-	kind load docker-image $(IMAGE) $(CHATTER_IMAGE) --name the-police
+	$(KIND) load docker-image $(IMAGE) $(CHATTER_IMAGE) --name the-police
 
 # The namespace enforces the restricted Pod Security Standard, which the operator pod meets. The
 # image tag never changes, so the restart makes the pod pick up the image just loaded.
