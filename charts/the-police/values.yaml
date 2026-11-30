@@ -1,0 +1,43 @@
+# One install per cluster: the operator works cluster-wide and its ClusterRole has a fixed name.
+
+image:
+  repository: the-police/operator
+  tag: dev
+  pullPolicy: IfNotPresent
+
+# Log verbosity: debug, info, error, or an integer for more detail.
+logLevel: info
+
+# Ports of the /metrics endpoint and of the /healthz and /readyz endpoints.
+metricsPort: 8080
+healthProbePort: 8081
+
+# No CPU limit, so the operator is never throttled; the memory limit caps a leak.
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+# Operator config, read once at start. Changing it rolls the pod.
+config:
+  # Never isolated or hardened. The operator's own namespace is always added.
+  protectedNamespaces:
+    - kube-system
+    - kube-public
+    - kube-node-lease
+    - local-path-storage
+  isolation:
+    # Priority of the ClusterNetworkPolicies in the Admin tier. A lower number wins, so keep it below
+    # any Admin policy that allows traffic.
+    priority: 10
+    # DaemonSet of the agent that enforces ClusterNetworkPolicies.
+    enforcer:
+      namespace: kube-system
+      name: kube-network-policies
+  hardening:
+    # Requests given to containers that have none.
+    defaultRequests:
+      cpu: 100m
+      memory: 128Mi

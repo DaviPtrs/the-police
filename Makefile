@@ -2,6 +2,7 @@ CONTROLLER_GEN = go run sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
 SETUP_ENVTEST = go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.3
 GOLANGCI_LINT = go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 ACTIONLINT = go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+HELM = go run helm.sh/helm/v4/cmd/helm@v4.3.2
 # zizmor 1.33.1, pinned by digest. It only gets .github, read-only, with no network.
 ZIZMOR = ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516
 GOVULNCHECK = go run golang.org/x/vuln/cmd/govulncheck@v1.10.0
@@ -12,6 +13,10 @@ GRYPE = anchore/grype@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed4
 TRIVY = ghcr.io/aquasecurity/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
 ENVTEST_K8S_VERSION = 1.37.0
 IMAGE = the-police/operator:dev
+NAMESPACE = the-police-station
+# Every command that touches a cluster names this context, so a missing .env fails instead of
+# reaching whatever cluster is current.
+KIND_CONTEXT = kind-the-police
 
 .PHONY: generate
 generate:
@@ -29,6 +34,7 @@ test:
 lint:
 	$(GOLANGCI_LINT) run
 	$(ACTIONLINT)
+	$(HELM) lint --strict charts/the-police
 	docker run --rm --network none -v "$(CURDIR)/.github:/repo/.github:ro" $(ZIZMOR) --offline /repo
 
 # gitleaks and trivy config read the repo with no network; safe.directory is needed because the
@@ -56,3 +62,13 @@ build:
 .PHONY: load
 load: build
 	kind load docker-image $(IMAGE) --name the-police
+
+# The namespace enforces the restricted Pod Security Standard, which the operator pod meets. The
+# image tag never changes, so the restart makes the pod pick up the image just loaded.
+.PHONY: deploy
+deploy: load
+	kubectl --context $(KIND_CONTEXT) create namespace $(NAMESPACE) --dry-run=client -o yaml | kubectl --context $(KIND_CONTEXT) apply -f -
+	kubectl --context $(KIND_CONTEXT) label namespace $(NAMESPACE) pod-security.kubernetes.io/enforce=restricted --overwrite
+	$(HELM) upgrade --install the-police charts/the-police --kube-context $(KIND_CONTEXT) --namespace $(NAMESPACE) --wait --timeout 3m
+	kubectl --context $(KIND_CONTEXT) --namespace $(NAMESPACE) rollout restart deployment/the-police
+	kubectl --context $(KIND_CONTEXT) --namespace $(NAMESPACE) rollout status deployment/the-police --timeout 3m

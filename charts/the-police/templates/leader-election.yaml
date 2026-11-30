@@ -1,0 +1,36 @@
+# Leader election runs in the release namespace only. The lease name matches LeaderElectionID in
+# cmd/operator/main.go.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: the-police-leader-election
+  labels:
+    {{- include "the-police.labels" . | nindent 4 }}
+rules:
+  # A create request carries no name yet, so it cannot be limited to the-police.
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [the-police]
+    verbs: [get, update]
+  # The replica that takes the lease records an event about it.
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: the-police-leader-election
+  labels:
+    {{- include "the-police.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: the-police-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: the-police
+    namespace: {{ .Release.Namespace }}

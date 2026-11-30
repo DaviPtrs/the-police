@@ -1,0 +1,14 @@
+# Plain HTTP, with no authentication: anyone who reaches it can read the metrics.
+apiVersion: v1
+kind: Service
+metadata:
+  name: the-police-metrics
+  labels:
+    {{- include "the-police.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "the-police.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: metrics
+      port: {{ .Values.metricsPort }}
+      targetPort: metrics
