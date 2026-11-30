@@ -106,8 +106,10 @@ matrix() {
 cleanup() {
   $K -n kube-system patch ds kube-network-policies --type=json \
     -p '[{"op":"remove","path":"/spec/template/spec/nodeSelector/e2e"}]' >/dev/null 2>&1 || true
-  # shellcheck disable=SC2086 # OPERATOR holds the namespace flag and the deployment.
-  $K scale $OPERATOR --replicas=1 >/dev/null 2>&1 || true
+  if [ -n "${OPERATOR_REPLICAS:-}" ]; then
+    # shellcheck disable=SC2086 # OPERATOR holds the namespace flag and the deployment.
+    $K scale $OPERATOR --replicas="$OPERATOR_REPLICAS" >/dev/null 2>&1 || true
+  fi
   $K delete netiso e2e-ab e2e-stream --ignore-not-found >/dev/null 2>&1 || true
   $K -n e2e-b delete networkpolicy allow-a --ignore-not-found >/dev/null 2>&1 || true
   if [ "${KEEP:-}" != 1 ]; then
@@ -115,6 +117,10 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+
+# The GC check scales the operator to zero; cleanup puts this number back.
+# shellcheck disable=SC2086 # OPERATOR holds the namespace flag and the deployment.
+OPERATOR_REPLICAS=$($K get $OPERATOR -o jsonpath='{.spec.replicas}')
 
 echo "=== workloads"
 $K apply -f e2e-workloads.yaml >/dev/null
@@ -205,6 +211,18 @@ $K -n kube-system patch ds kube-network-policies --type=json \
 $K -n kube-system rollout status ds/kube-network-policies --timeout=180s >/dev/null
 expect_reason e2e-ab Enforced
 
+echo "=== another replica takes the lease over when the leader goes away"
+leader=$($K -n the-police-station get lease the-police -o jsonpath='{.spec.holderIdentity}')
+$K -n the-police-station delete pod "${leader%%_*}" --wait=false >/dev/null
+took_over=false
+for _ in $(seq 60); do
+  holder=$($K -n the-police-station get lease the-police -o jsonpath='{.spec.holderIdentity}')
+  if [ -n "$holder" ] && [ "${holder%%_*}" != "${leader%%_*}" ]; then took_over=true; break; fi
+  sleep 0.5
+done
+check "lease held by another replica" "$took_over" true
+
+# The new leader reconciles this change.
 echo "=== enabled=false restores every path"
 $K patch netiso e2e-ab --type=merge -p '{"spec":{"enabled":false}}' >/dev/null
 expect_reason e2e-ab Disabled
@@ -223,7 +241,7 @@ $K wait "$CNP/the-police-e2e-ab-a" "$CNP/the-police-e2e-ab-b" --for=delete --tim
 until_state open e2e-a "$A" tcp "$B_FAR_IP:8080" || true
 expect open "a -> b once the garbage collector removed the policies" e2e-a "$A" tcp "$B_FAR_IP:8080"
 # shellcheck disable=SC2086 # OPERATOR holds the namespace flag and the deployment.
-$K scale $OPERATOR --replicas=1 >/dev/null
+$K scale $OPERATOR --replicas="$OPERATOR_REPLICAS" >/dev/null
 # shellcheck disable=SC2086 # OPERATOR holds the namespace flag and the deployment.
 $K rollout status $OPERATOR --timeout=120s >/dev/null
 
