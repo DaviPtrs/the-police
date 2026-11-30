@@ -1,0 +1,45 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: the-police
+rules:
+- apiGroups:
+  - apps
+  resources:
+  - daemonsets
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - policy.networking.k8s.io
+  resources:
+  - clusternetworkpolicies
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - the-police.io
+  resources:
+  - networkisolations
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - the-police.io
+  resources:
+  - networkisolations/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - the-police.io
+  resources:
+  - networkisolations/status
+  verbs:
+  - patch

@@ -6,6 +6,7 @@ ENVTEST_K8S_VERSION = 1.37.0
 generate:
 	$(CONTROLLER_GEN) object paths=./api/...
 	$(CONTROLLER_GEN) crd paths=./api/... output:crd:dir=charts/the-police/crds
+	$(CONTROLLER_GEN) rbac:roleName=the-police paths=./internal/... output:rbac:dir=charts/the-police/templates
 
 .PHONY: test
 test:
