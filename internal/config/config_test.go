@@ -15,6 +15,9 @@ const validConfig = `
 protectedNamespaces: [kube-system, local-path-storage]
 isolation:
   priority: 10
+  enforcer:
+    namespace: kube-system
+    name: kube-network-policies
 hardening:
   defaultRequests:
     cpu: 100m
@@ -38,7 +41,10 @@ func TestLoad(t *testing.T) {
 
 	want := Config{
 		ProtectedNamespaces: []string{"kube-system", "local-path-storage"},
-		Isolation:           Isolation{Priority: 10},
+		Isolation: Isolation{
+			Priority: 10,
+			Enforcer: Enforcer{Namespace: "kube-system", Name: "kube-network-policies"},
+		},
 		Hardening: Hardening{DefaultRequests: corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("100m"),
 			corev1.ResourceMemory: resource.MustParse("128Mi"),
@@ -64,6 +70,11 @@ func TestLoadRejectsBadConfig(t *testing.T) {
 			name:    "priority above the Admin tier range",
 			content: strings.Replace(validConfig, "priority: 10", "priority: 1001", 1),
 			wantErr: []string{"isolation.priority must be between 0 and 1000, got 1001"},
+		},
+		{
+			name:    "missing enforcer",
+			content: strings.Replace(validConfig, "  enforcer:\n    namespace: kube-system\n    name: kube-network-policies\n", "", 1),
+			wantErr: []string{"isolation.enforcer.namespace", "isolation.enforcer.name"},
 		},
 		{
 			name:    "zero default request",

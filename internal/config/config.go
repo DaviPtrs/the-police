@@ -27,6 +27,16 @@ type Config struct {
 type Isolation struct {
 	// Priority of the generated ClusterNetworkPolicies in the Admin tier. A lower number wins.
 	Priority int32 `json:"priority"`
+
+	// Enforcer is the DaemonSet of the agent that enforces ClusterNetworkPolicies. An isolation is
+	// Ready only while this DaemonSet is available on every node.
+	Enforcer Enforcer `json:"enforcer"`
+}
+
+// Enforcer names the agent DaemonSet.
+type Enforcer struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
 }
 
 // Hardening configures the WorkloadHardening controller.
@@ -65,6 +75,12 @@ func (c Config) validate() error {
 
 	if c.Isolation.Priority < 0 || c.Isolation.Priority > 1000 {
 		errs = append(errs, fmt.Errorf("isolation.priority must be between 0 and 1000, got %d", c.Isolation.Priority))
+	}
+	if problems := validation.IsDNS1123Label(c.Isolation.Enforcer.Namespace); len(problems) > 0 {
+		errs = append(errs, fmt.Errorf("isolation.enforcer.namespace: %q is not a valid namespace name: %s", c.Isolation.Enforcer.Namespace, strings.Join(problems, "; ")))
+	}
+	if problems := validation.IsDNS1123Subdomain(c.Isolation.Enforcer.Name); len(problems) > 0 {
+		errs = append(errs, fmt.Errorf("isolation.enforcer.name: %q is not a valid DaemonSet name: %s", c.Isolation.Enforcer.Name, strings.Join(problems, "; ")))
 	}
 
 	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
