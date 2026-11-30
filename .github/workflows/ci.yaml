@@ -27,12 +27,13 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Check generated files
+      - name: Check generated files and go.mod
         run: |
           make generate
+          go mod tidy
           if [ -n "$(git status --porcelain)" ]; then
             git status --porcelain
-            echo "Generated files are out of date: run make generate and commit the result."
+            echo "Generated files or go.mod are out of date: run make generate and go mod tidy, then commit the result."
             exit 1
           fi
 
