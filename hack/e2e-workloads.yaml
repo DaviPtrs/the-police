@@ -1,0 +1,224 @@
+# Workloads for hack/e2e.sh. a, b and c run agnhost to answer probes: a and one b share a node, the
+# other b runs on the second worker, and c is the control. talker keeps one connection open to
+# listener, to show what an isolation does to a connection opened before it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: e2e-a
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: e2e-b
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: e2e-c
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: a
+  namespace: e2e-a
+spec:
+  selector:
+    matchLabels:
+      app: a
+  template:
+    metadata:
+      labels:
+        app: a
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: the-police-worker
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agnhost
+          image: registry.k8s.io/e2e-test-images/agnhost:2.67.0@sha256:dfdb3dcb0e7e6194b4df12ba3cfdd2ac77ec6260e9f966546ecee7ec2ce0b068
+          args: ["netexec", "--http-port=8080", "--udp-port=8081"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: b
+  namespace: e2e-b
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: b
+  template:
+    metadata:
+      labels:
+        app: b
+    spec:
+      # One b per worker (the control-plane is tainted), so a reaches b both on its own node and
+      # across nodes.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: b
+              topologyKey: kubernetes.io/hostname
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agnhost
+          image: registry.k8s.io/e2e-test-images/agnhost:2.67.0@sha256:dfdb3dcb0e7e6194b4df12ba3cfdd2ac77ec6260e9f966546ecee7ec2ce0b068
+          args: ["netexec", "--http-port=8080", "--udp-port=8081"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: b
+  namespace: e2e-b
+spec:
+  selector:
+    app: b
+  ports:
+    - port: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: b-nodeport
+  namespace: e2e-b
+spec:
+  type: NodePort
+  selector:
+    app: b
+  ports:
+    - port: 8080
+      nodePort: 30081
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: c
+  namespace: e2e-c
+spec:
+  selector:
+    matchLabels:
+      app: c
+  template:
+    metadata:
+      labels:
+        app: c
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: the-police-worker2
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agnhost
+          image: registry.k8s.io/e2e-test-images/agnhost:2.67.0@sha256:dfdb3dcb0e7e6194b4df12ba3cfdd2ac77ec6260e9f966546ecee7ec2ce0b068
+          args: ["netexec", "--http-port=8080", "--udp-port=8081"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: talker
+  namespace: e2e-a
+spec:
+  selector:
+    matchLabels:
+      app: talker
+  template:
+    metadata:
+      labels:
+        app: talker
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: chatter
+          image: the-police/chatter:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SELF
+              value: talker.e2e-a
+            - name: TARGETS
+              value: listener.e2e-b:8080
+            - name: KEEPALIVE
+              value: "true"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: listener
+  namespace: e2e-b
+spec:
+  selector:
+    matchLabels:
+      app: listener
+  template:
+    metadata:
+      labels:
+        app: listener
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: chatter
+          image: the-police/chatter:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SELF
+              value: listener.e2e-b
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: listener
+  namespace: e2e-b
+spec:
+  selector:
+    app: listener
+  ports:
+    - port: 8080

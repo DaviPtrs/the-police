@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# End-to-end checks of NetworkIsolation on the kind cluster, against the operator that make deploy
+# installs. Probes run inside the pods with agnhost connect. A probe expected to be blocked gets one
+# 3s try and one expected to be open gets up to three, so a slow start cannot pass for either result.
+# KEEP=1 leaves the workloads in place for debugging.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+K="kubectl --context kind-the-police"
+CNP=clusternetworkpolicies.policy.networking.k8s.io
+OPERATOR="--namespace the-police-station deployment/the-police"
+failures=0
+
+pod() { $K -n "$1" get pod -l "app=$2" ${3:+--field-selector "spec.nodeName=$3"} -o jsonpath='{.items[0].metadata.name}'; }
+pod_ip() { $K -n "$1" get pod "$2" -o jsonpath='{.status.podIP}'; }
+
+# connects reports whether pod $2 in namespace $1 reaches $4 over protocol $3.
+connects() { $K -n "$1" exec "$2" -- /agnhost connect --timeout=3s --protocol="$3" "$4" >/dev/null 2>&1; }
+
+check() {
+  local desc=$1 got=$2 want=$3
+  if [ "$got" = "$want" ]; then
+    echo "  ok        $desc: $got"
+  else
+    echo "  MISMATCH  $desc: want $want, got $got"
+    failures=$((failures + 1))
+  fi
+}
+
+# expect checks one probe: expect open|blocked description namespace pod protocol target.
+expect() {
+  local want=$1 desc=$2 got=blocked tries=1
+  shift 2
+  if [ "$want" = open ]; then tries=3; fi
+  for _ in $(seq "$tries"); do
+    if connects "$@"; then got=open; break; fi
+  done
+  check "$desc" "$got" "$want"
+}
+
+# until_state waits up to about 30s for a probe to reach a state, since the agent applies a policy
+# change a moment after the operator reports it: until_state open|blocked namespace pod protocol target.
+until_state() {
+  local want=$1 got
+  shift
+  for _ in $(seq 8); do
+    if connects "$@"; then got=open; else got=blocked; fi
+    if [ "$got" = "$want" ]; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+# until_talker_steady waits up to 30s for talker's last 3 seconds of calls to all succeed. Its first
+# calls can time out while the listener Service is still being set up, and each failure drops the
+# kept-alive connection, so the test must start from an open one.
+until_talker_steady() {
+  local recent
+  for _ in $(seq 30); do
+    recent=$($K -n e2e-a logs deployment/talker --since=3s 2>/dev/null)
+    if [ "$(grep -c 'listener.e2e-b:8080 OK' <<<"$recent")" -ge 2 ] && ! grep -q FAIL <<<"$recent"; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+expect_reason() {
+  local got
+  if ! $K wait "netiso/$1" --for=jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'="$2" --timeout=90s >/dev/null 2>&1; then
+    got=$($K get "netiso/$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}')
+  else
+    got=$2
+  fi
+  check "$1 Ready reason" "$got" "$2"
+}
+
+isolate() {
+  $K apply -f - >/dev/null <<EOF
+apiVersion: the-police.io/v1alpha1
+kind: NetworkIsolation
+metadata:
+  name: $1
+spec:
+  a: {namespace: e2e-a, podSelector: {matchLabels: {app: $2}}}
+  b: {namespace: e2e-b, podSelector: {matchLabels: {app: $3}}}
+EOF
+}
+
+# matrix checks every path between a and b, expected $1, and the paths around them, always open.
+matrix() {
+  local pair=$1
+  expect "$pair" "a -> b, same node, tcp" e2e-a "$A" tcp "$B_NEAR_IP:8080"
+  expect "$pair" "a -> b, other node, tcp" e2e-a "$A" tcp "$B_FAR_IP:8080"
+  expect "$pair" "a -> b, other node, udp" e2e-a "$A" udp "$B_FAR_IP:8081"
+  expect "$pair" "a -> b, service" e2e-a "$A" tcp "b.e2e-b:8080"
+  expect "$pair" "b -> a, same node, tcp" e2e-b "$B_NEAR" tcp "$A_IP:8080"
+  expect "$pair" "b -> a, other node, tcp" e2e-b "$B_FAR" tcp "$A_IP:8080"
+  expect "$pair" "b -> a, other node, udp" e2e-b "$B_FAR" udp "$A_IP:8081"
+  expect open "a -> c" e2e-a "$A" tcp "$C_IP:8080"
+  expect open "c -> a" e2e-c "$C" tcp "$A_IP:8080"
+  expect open "b -> c" e2e-b "$B_FAR" tcp "$C_IP:8080"
+  expect open "c -> b" e2e-c "$C" tcp "$B_FAR_IP:8080"
+  expect open "a -> kubernetes API" e2e-a "$A" tcp "kubernetes.default:443"
+}
+
+cleanup() {
+  $K -n kube-system patch ds kube-network-policies --type=json \
+    -p '[{"op":"remove","path":"/spec/template/spec/nodeSelector/e2e"}]' >/dev/null 2>&1 || true
+  # shellcheck disable=SC2086 # OPERATOR holds the namespace flag and the deployment.
+  $K scale $OPERATOR --replicas=1 >/dev/null 2>&1 || true
+  $K delete netiso e2e-ab e2e-stream --ignore-not-found >/dev/null 2>&1 || true
+  $K -n e2e-b delete networkpolicy allow-a --ignore-not-found >/dev/null 2>&1 || true
+  if [ "${KEEP:-}" != 1 ]; then
+    $K delete -f e2e-workloads.yaml --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
+echo "=== workloads"
+$K apply -f e2e-workloads.yaml >/dev/null
+for d in e2e-a/a e2e-b/b e2e-c/c e2e-a/talker e2e-b/listener; do
+  $K -n "${d%/*}" rollout status "deployment/${d#*/}" --timeout=180s >/dev/null
+done
+A=$(pod e2e-a a)
+C=$(pod e2e-c c)
+B_NEAR=$(pod e2e-b b the-police-worker)
+B_FAR=$(pod e2e-b b the-police-worker2)
+A_IP=$(pod_ip e2e-a "$A")
+C_IP=$(pod_ip e2e-c "$C")
+B_NEAR_IP=$(pod_ip e2e-b "$B_NEAR")
+B_FAR_IP=$(pod_ip e2e-b "$B_FAR")
+CP_IP=$($K get node the-police-control-plane -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
+
+echo "=== before any isolation, every path is open"
+matrix open
+
+echo "=== a connection opened before an isolation survives it (known limit); eviction cuts it"
+if ! until_talker_steady; then
+  echo "talker never reached listener steadily, so there is no open connection to test"
+  exit 1
+fi
+isolate e2e-stream talker listener
+expect_reason e2e-stream Enforced
+survived=true
+for _ in $(seq 5); do
+  sleep 1
+  recent=$($K -n e2e-a logs deployment/talker --since=2s)
+  if ! grep -q 'listener.e2e-b:8080 OK' <<<"$recent" || grep -q FAIL <<<"$recent"; then survived=false; fi
+done
+check "talker keeps its open connection to listener" "$survived" true
+old_talker=$(pod e2e-a talker)
+$K patch netiso e2e-stream --type=merge -p '{"spec":{"a":{"evictExistingPods":true}}}' >/dev/null
+$K -n e2e-a wait "pod/$old_talker" --for=delete --timeout=90s >/dev/null
+$K -n e2e-a rollout status deployment/talker --timeout=90s >/dev/null
+cut=false
+for _ in $(seq 15); do
+  if $K -n e2e-a logs deployment/talker --since=3s 2>/dev/null | grep -q 'listener.e2e-b:8080 FAIL'; then cut=true; break; fi
+  sleep 1
+done
+check "the talker that replaced the evicted one cannot reach listener" "$cut" true
+check "eviction recorded as completed" "$($K get netiso e2e-stream -o jsonpath='{.status.eviction.completedAt}' | grep -c . || true)" 1
+$K delete netiso e2e-stream >/dev/null
+
+echo "=== isolation of a and b"
+isolate e2e-ab a b
+expect_reason e2e-ab Enforced
+if ! until_state blocked e2e-a "$A" tcp "$B_FAR_IP:8080"; then
+  echo "a still reaches b while the isolation is Enforced: is the agent running, with nfqueue in the node kernel?"
+  exit 1
+fi
+matrix blocked
+
+echo "=== known limit: a NodePort reached through another node is not isolated"
+expect open "a -> b, NodePort via the control-plane node" e2e-a "$A" tcp "$CP_IP:30081"
+
+echo "=== the isolation wins over a tenant NetworkPolicy that allows a into b"
+$K apply -f - >/dev/null <<'EOF'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-a
+  namespace: e2e-b
+spec:
+  podSelector:
+    matchLabels:
+      app: b
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: e2e-a
+EOF
+# c -> b turning blocked proves the NetworkPolicy is in force before a -> b is checked.
+until_state blocked e2e-c "$C" tcp "$B_FAR_IP:8080" || true
+expect blocked "c -> b, which the NetworkPolicy does not allow" e2e-c "$C" tcp "$B_FAR_IP:8080"
+expect blocked "a -> b, which the NetworkPolicy allows" e2e-a "$A" tcp "$B_FAR_IP:8080"
+$K -n e2e-b delete networkpolicy allow-a >/dev/null
+
+echo "=== the isolation is not Ready while the agent is down"
+$K -n kube-system patch ds kube-network-policies --type=json \
+  -p '[{"op":"add","path":"/spec/template/spec/nodeSelector/e2e","value":"no-node"}]' >/dev/null
+expect_reason e2e-ab EnforcerUnavailable
+$K -n kube-system patch ds kube-network-policies --type=json \
+  -p '[{"op":"remove","path":"/spec/template/spec/nodeSelector/e2e"}]' >/dev/null
+$K -n kube-system rollout status ds/kube-network-policies --timeout=180s >/dev/null
+expect_reason e2e-ab Enforced
+
+echo "=== enabled=false restores every path"
+$K patch netiso e2e-ab --type=merge -p '{"spec":{"enabled":false}}' >/dev/null
+expect_reason e2e-ab Disabled
+until_state open e2e-a "$A" tcp "$B_FAR_IP:8080" || true
+matrix open
+
+echo "=== deleting the isolation with the operator stopped still restores the traffic"
+$K patch netiso e2e-ab --type=merge -p '{"spec":{"enabled":true}}' >/dev/null
+expect_reason e2e-ab Enforced
+until_state blocked e2e-a "$A" tcp "$B_FAR_IP:8080" || true
+# shellcheck disable=SC2086 # OPERATOR holds the namespace flag and the deployment.
+$K scale $OPERATOR --replicas=0 >/dev/null
+$K -n the-police-station wait pod -l app.kubernetes.io/name=the-police --for=delete --timeout=90s >/dev/null 2>&1 || true
+$K delete netiso e2e-ab >/dev/null
+$K wait "$CNP/the-police-e2e-ab-a" "$CNP/the-police-e2e-ab-b" --for=delete --timeout=90s >/dev/null 2>&1 || true
+until_state open e2e-a "$A" tcp "$B_FAR_IP:8080" || true
+expect open "a -> b once the garbage collector removed the policies" e2e-a "$A" tcp "$B_FAR_IP:8080"
+# shellcheck disable=SC2086 # OPERATOR holds the namespace flag and the deployment.
+$K scale $OPERATOR --replicas=1 >/dev/null
+# shellcheck disable=SC2086 # OPERATOR holds the namespace flag and the deployment.
+$K rollout status $OPERATOR --timeout=120s >/dev/null
+
+echo
+if [ "$failures" -gt 0 ]; then
+  echo "e2e: $failures mismatch(es)"
+  exit 1
+fi
+echo "e2e: every check passed"

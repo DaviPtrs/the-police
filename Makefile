@@ -74,3 +74,7 @@ deploy: load
 	$(HELM) upgrade --install the-police charts/the-police --kube-context $(KIND_CONTEXT) --namespace $(NAMESPACE) --wait --timeout 3m
 	kubectl --context $(KIND_CONTEXT) --namespace $(NAMESPACE) rollout restart deployment/the-police
 	kubectl --context $(KIND_CONTEXT) --namespace $(NAMESPACE) rollout status deployment/the-police --timeout 3m
+
+.PHONY: e2e
+e2e: deploy
+	./hack/e2e.sh
