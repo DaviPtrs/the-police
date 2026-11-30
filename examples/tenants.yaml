@@ -1,0 +1,225 @@
+# Demo tenants: four chatter workloads that call each other once a second. examples/isolation.yaml
+# isolates tenant-a/gateway from tenant-b/dashboard. tenant-b/other shares the namespace with
+# dashboard but not its label, so it keeps talking to both, and so does tenant-c/client.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-a
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-b
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-c
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  namespace: tenant-a
+spec:
+  selector:
+    matchLabels:
+      app: gateway
+  template:
+    metadata:
+      labels:
+        app: gateway
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: chatter
+          image: the-police/chatter:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SELF
+              value: gateway.tenant-a
+            - name: TARGETS
+              value: dashboard.tenant-b:8080,other.tenant-b:8080,client.tenant-c:8080
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  namespace: tenant-a
+spec:
+  selector:
+    app: gateway
+  ports:
+    - port: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dashboard
+  namespace: tenant-b
+spec:
+  selector:
+    matchLabels:
+      app: dashboard
+  template:
+    metadata:
+      labels:
+        app: dashboard
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: chatter
+          image: the-police/chatter:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SELF
+              value: dashboard.tenant-b
+            - name: TARGETS
+              value: gateway.tenant-a:8080,other.tenant-b:8080,client.tenant-c:8080
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dashboard
+  namespace: tenant-b
+spec:
+  selector:
+    app: dashboard
+  ports:
+    - port: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: other
+  namespace: tenant-b
+spec:
+  selector:
+    matchLabels:
+      app: other
+  template:
+    metadata:
+      labels:
+        app: other
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: chatter
+          image: the-police/chatter:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SELF
+              value: other.tenant-b
+            - name: TARGETS
+              value: gateway.tenant-a:8080,dashboard.tenant-b:8080,client.tenant-c:8080
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: other
+  namespace: tenant-b
+spec:
+  selector:
+    app: other
+  ports:
+    - port: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: client
+  namespace: tenant-c
+spec:
+  selector:
+    matchLabels:
+      app: client
+  template:
+    metadata:
+      labels:
+        app: client
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: chatter
+          image: the-police/chatter:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SELF
+              value: client.tenant-c
+            - name: TARGETS
+              value: gateway.tenant-a:8080,dashboard.tenant-b:8080,other.tenant-b:8080
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: client
+  namespace: tenant-c
+spec:
+  selector:
+    app: client
+  ports:
+    - port: 8080

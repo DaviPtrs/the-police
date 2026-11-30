@@ -1,0 +1,17 @@
+# Blocks all traffic between tenant-a/gateway and tenant-b/dashboard, in both directions. Set
+# spec.enabled to false, or delete this object, to restore it.
+apiVersion: the-police.io/v1alpha1
+kind: NetworkIsolation
+metadata:
+  name: gateway-dashboard
+spec:
+  a:
+    namespace: tenant-a
+    podSelector:
+      matchLabels:
+        app: gateway
+  b:
+    namespace: tenant-b
+    podSelector:
+      matchLabels:
+        app: dashboard

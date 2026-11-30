@@ -13,6 +13,7 @@ GRYPE = anchore/grype@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed4
 TRIVY = ghcr.io/aquasecurity/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
 ENVTEST_K8S_VERSION = 1.37.0
 IMAGE = the-police/operator:dev
+CHATTER_IMAGE = the-police/chatter:dev
 NAMESPACE = the-police-station
 # Every command that touches a cluster names this context, so a missing .env fails instead of
 # reaching whatever cluster is current.
@@ -58,10 +59,11 @@ kind-up:
 .PHONY: build
 build:
 	docker build -t $(IMAGE) .
+	docker build -t $(CHATTER_IMAGE) --build-arg CMD=chatter .
 
 .PHONY: load
 load: build
-	kind load docker-image $(IMAGE) --name the-police
+	kind load docker-image $(IMAGE) $(CHATTER_IMAGE) --name the-police
 
 # The namespace enforces the restricted Pod Security Standard, which the operator pod meets. The
 # image tag never changes, so the restart makes the pod pick up the image just loaded.
