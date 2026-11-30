@@ -48,6 +48,7 @@ lint:
 # hostNetwork and privileged are what it needs to program each node.
 .PHONY: security
 security: build
+	go mod verify
 	$(GOVULNCHECK) ./...
 	docker run --rm --network none -v "$(CURDIR):/repo:ro" \
 		-e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
@@ -55,6 +56,7 @@ security: build
 	docker run --rm --network none -v "$(CURDIR):/repo:ro" $(TRIVY) config --skip-check-update \
 		--skip-files hack/kube-network-policies.yaml --exit-code 1 --severity HIGH,CRITICAL /repo
 	./hack/scan-image.sh $(IMAGE) $(GRYPE) $(TRIVY)
+	./hack/scan-image.sh $(CHATTER_IMAGE) $(GRYPE) $(TRIVY)
 
 .PHONY: kind-up
 kind-up:
