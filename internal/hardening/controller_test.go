@@ -757,6 +757,36 @@ func TestReconcileUndoDuringRollout(t *testing.T) {
 	}
 }
 
+// The Deployment controller writes the status during a rollout, which changes the resourceVersion.
+// An apply refused only for that is sent again: the plan came from the spec, which still holds.
+func TestHardenResendsAfterStatusUpdate(t *testing.T) {
+	createNamespace(t, "status-update")
+	deployment := newDeployment("status-update", "web", corev1.Container{Name: "app", Image: "app"})
+	create(t, deployment)
+	wh := createHardening(t, "status-update", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"status-update"}, DryRun: ptr.To(false)})
+	statusUpdates := 1
+	r := newReconciler()
+	r.Client = interceptor.NewClient(k8sClient, interceptor.Funcs{
+		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+			if statusUpdates > 0 {
+				statusUpdates--
+				markRolledOut(t, deployment)
+			}
+			return c.Apply(ctx, obj, opts...)
+		},
+	})
+
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+
+	result := expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRollingOut).Workloads[0]
+	conflict := slices.ContainsFunc(result.Findings, func(f string) bool { return strings.HasPrefix(f, "Conflict: ") })
+	if len(result.Changes) == 0 || conflict {
+		t.Errorf("result = %+v, want the changes applied and no Conflict", result)
+	}
+}
+
 func newReconciler() *Reconciler {
 	return &Reconciler{
 		Client: k8sClient,

@@ -236,7 +236,11 @@ func (r *Reconciler) harden(ctx context.Context, wh *v1alpha1.WorkloadHardening,
 		return result, err
 	}
 	// Replacing a value someone else set means taking that field over from them.
-	conflict, err := r.send(ctx, wh, apply, wh.Spec.Mode == v1alpha1.ModeRestrictedOverwrite)
+	force := wh.Spec.Mode == v1alpha1.ModeRestrictedOverwrite
+	conflict, err := r.send(ctx, wh, apply, force)
+	if err == nil && conflict != "" {
+		conflict, err = r.resendIfSpecUnchanged(ctx, wh, w, apply, force)
+	}
 	if err != nil {
 		return result, err
 	}
@@ -302,6 +306,21 @@ func (r *Reconciler) send(ctx context.Context, wh *v1alpha1.WorkloadHardening, a
 		return "Conflict: " + err.Error(), nil
 	}
 	return "", err
+}
+
+// resendIfSpecUnchanged sends a refused apply once more when only the workload's status changed since
+// it was read. The controller's status updates change the resourceVersion too, but the plan was made
+// from the spec, which still holds.
+func (r *Reconciler) resendIfSpecUnchanged(ctx context.Context, wh *v1alpha1.WorkloadHardening, w workload, apply *unstructured.Unstructured, force bool) (string, error) {
+	latest := w.Object.DeepCopyObject().(client.Object)
+	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(w.Object), latest); err != nil {
+		return "", err
+	}
+	if latest.GetGeneration() != w.GetGeneration() {
+		return "Conflict: the workload's spec changed after it was read", nil
+	}
+	apply.SetResourceVersion(latest.GetResourceVersion())
+	return r.send(ctx, wh, apply, force)
 }
 
 // podsOf returns every pod the workload's selector matches, whatever its phase. A pod that does not
