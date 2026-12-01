@@ -204,7 +204,8 @@ DaemonSets in the namespaces, the operator sets what is missing:
 - **High availability**: two replicas with leader election. When the leader shuts down, the standby
   takes over within about a second; if the leader crashes, within 15 seconds. Readiness does not
   depend on the lease: a new replica could never become ready while the old one leads, and a rollout
-  of the operator would hang.
+  of the operator would hang. The replicas spread over nodes, and a PodDisruptionBudget lets a node
+  drain evict only one at a time.
 - **Helm chart** in `charts/the-police`. Its RBAC is generated from the code (`make generate`), and
   the operator runs with the restricted security context it asks of others.
 

@@ -1,0 +1,12 @@
+# A node drain evicts one replica at a time, so the other is ready to take the lease over.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: the-police
+  labels:
+    {{- include "the-police.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "the-police.selectorLabels" . | nindent 6 }}
