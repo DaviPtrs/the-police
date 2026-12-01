@@ -17,10 +17,11 @@ const (
 )
 
 // skipReason says why hardening must leave a workload alone, or returns "" when it may harden it.
-// The first reason found wins: protected namespace, opt-out, then GitOps. A workload from Git is
-// fixed in Git, since a live patch would drift from it. Argo CD's older label tracking is not
-// detected: its app.kubernetes.io/instance label is also set by every Helm chart.
-func skipReason(cfg config.Config, namespace *corev1.Namespace, workload metav1.Object) string {
+// The first reason found wins: protected namespace, opt-out, GitOps, then a Windows pod. A workload from
+// Git is fixed in Git, since a live patch would drift from it. Argo CD's older label tracking is not
+// detected: its app.kubernetes.io/instance label is also set by every Helm chart. The API server
+// refuses the Linux settings on a Windows pod, so one such workload would fail every run.
+func skipReason(cfg config.Config, namespace *corev1.Namespace, workload metav1.Object, spec corev1.PodSpec) string {
 	switch {
 	case cfg.IsProtected(namespace.Name):
 		return "protected namespace"
@@ -32,6 +33,8 @@ func skipReason(cfg config.Config, namespace *corev1.Namespace, workload metav1.
 		return "managed by Argo CD, change it in Git"
 	case workload.GetLabels()[fluxLabel] != "":
 		return "managed by Flux, change it in Git"
+	case spec.OS != nil && spec.OS.Name == corev1.Windows:
+		return "Windows pods cannot take the restricted profile's Linux settings"
 	default:
 		return ""
 	}

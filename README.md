@@ -155,7 +155,8 @@ DaemonSets in the namespaces, the operator sets what is missing:
   already gives the pods their requests, and a default could replace a larger one or break its
   bounds, so that the pods would not start.
 - **Workload types**: Deployments, StatefulSets and DaemonSets, which roll out a template change by
-  themselves. Jobs, CronJobs and pods without a controller are not changed.
+  themselves. Jobs, CronJobs and pods without a controller are not changed, nor Windows pods, which
+  cannot take the Linux settings of the restricted profile.
 - **Preview**: `dryRun` is true unless set to false. The preview sends the same server-side apply as a
   real run, as a dry run, so what it shows is what the API server would accept. The status lists, for
   each workload, every change and every finding.

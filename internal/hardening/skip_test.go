@@ -20,6 +20,7 @@ func TestSkipReason(t *testing.T) {
 		namespaceLabels map[string]string
 		labels          map[string]string
 		annotations     map[string]string
+		spec            corev1.PodSpec
 		want            string
 	}{
 		// Basic behaviour.
@@ -74,13 +75,21 @@ func TestSkipReason(t *testing.T) {
 			labels:    map[string]string{"app.kubernetes.io/instance": "shop", "app.kubernetes.io/managed-by": "Helm"},
 			want:      "",
 		},
+		{
+			// The API server refuses the Linux settings on a Windows pod, so one such workload would fail
+			// every run of the request.
+			name:      "a Windows pod",
+			namespace: "shop",
+			spec:      corev1.PodSpec{OS: &corev1.PodOS{Name: corev1.Windows}},
+			want:      "Windows pods cannot take the restricted profile's Linux settings",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tt.namespace, Labels: tt.namespaceLabels}}
 			workload := &metav1.ObjectMeta{Name: "web", Namespace: tt.namespace, Labels: tt.labels, Annotations: tt.annotations}
 
-			if got := skipReason(cfg, namespace, workload); got != tt.want {
+			if got := skipReason(cfg, namespace, workload, tt.spec); got != tt.want {
 				t.Errorf("skipReason() = %q, want %q", got, tt.want)
 			}
 		})

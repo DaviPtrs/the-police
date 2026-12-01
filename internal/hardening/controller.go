@@ -207,7 +207,7 @@ func (r *Reconciler) listWorkloads(ctx context.Context, namespace string, option
 func (r *Reconciler) harden(ctx context.Context, wh *v1alpha1.WorkloadHardening, namespace *corev1.Namespace, w workload, defaults corev1.ResourceList) (v1alpha1.WorkloadResult, error) {
 	result := v1alpha1.WorkloadResult{Kind: w.kind, Namespace: w.GetNamespace(), Name: w.GetName()}
 	logger := log.FromContext(ctx).WithValues("workload", fmt.Sprintf("%s %s/%s", w.kind, w.GetNamespace(), w.GetName()))
-	if reason := skipReason(r.Config, namespace, w); reason != "" {
+	if reason := skipReason(r.Config, namespace, w, w.spec); reason != "" {
 		logger.V(1).Info("Skipped", "reason", reason)
 		result.Skipped = reason
 		return result, nil
@@ -266,7 +266,7 @@ func (r *Reconciler) harden(ctx context.Context, wh *v1alpha1.WorkloadHardening,
 func (r *Reconciler) undo(ctx context.Context, wh *v1alpha1.WorkloadHardening, namespace *corev1.Namespace, w workload) (v1alpha1.WorkloadResult, error) {
 	result := v1alpha1.WorkloadResult{Kind: w.kind, Namespace: w.GetNamespace(), Name: w.GetName()}
 	logger := log.FromContext(ctx).WithValues("workload", fmt.Sprintf("%s %s/%s", w.kind, w.GetNamespace(), w.GetName()))
-	if reason := skipReason(r.Config, namespace, w); reason != "" {
+	if reason := skipReason(r.Config, namespace, w, w.spec); reason != "" {
 		logger.V(1).Info("Skipped", "reason", reason)
 		result.Skipped = reason
 		return result, nil
