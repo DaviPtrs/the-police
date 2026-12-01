@@ -97,18 +97,19 @@ spec:
 - **Turning it off**: `enabled: false` deletes both policies. Deleting the request deletes them too,
   through the garbage collector, even with the operator stopped. The operator changes nothing else, so
   the previous connectivity comes back as it was.
-- **Ready**: `Ready` is `True` only when both policies are applied and the agent runs on every node.
-  It shows that the policies exist and the agent is there to enforce them, not that the agent has
-  loaded them. On a node where the agent is down, nothing is enforced, so the request reports
-  `EnforcerUnavailable` instead of claiming otherwise. A policy deleted or edited by hand is restored.
-  A side whose namespace does not exist, as after a typo, selects no pods: the request reports
-  `NamespaceNotFound` and looks again every 30 seconds.
+- **Ready**: `Ready` is `True` only when both policies are applied and the agent runs on every node
+  its DaemonSet targets. It shows that the policies exist and the agent is there to enforce them, not
+  that the agent has loaded them. On a node where the agent is down, nothing is enforced, so the
+  request reports `EnforcerUnavailable` instead of claiming otherwise. A policy deleted or edited by
+  hand is restored. A side whose namespace does not exist, as after a typo, selects no pods: the
+  request reports `NamespaceNotFound` and looks again every 30 seconds.
 - **Never touched**: a request that names a protected namespace (kube-system, kube-public,
   kube-node-lease, local-path-storage, the operator's own and the agent's) is refused before any policy
   is written. Isolating CoreDNS would take the cluster's DNS down.
-- **Node ports**: traffic through a NodePort or LoadBalancer Service reaches the pods from the node,
-  with the node's address, so no policy that matches pods can block it. The operator cannot close that
-  path, so it reports it: the `Exposed` condition lists each such Service that selects isolated pods.
+- **Node ports**: traffic that enters a NodePort or LoadBalancer Service on another node reaches the
+  pods with that node's address, so no policy that matches pods can block it. The operator cannot
+  close that path, so it reports it: the `Exposed` condition lists each such Service that selects
+  isolated pods.
 
 ## Workload hardening
 
@@ -121,7 +122,7 @@ spec:
   namespaces: [hardening-demo]
   mode: Safe          # Safe (the default), Restricted or RestrictedOverwrite
   # dryRun: false     applies the changes; dryRun defaults to true, a preview
-  # undo: true        takes back what this request set
+  # undo: true        removes what the operator set on the workloads this request changed
 ```
 
 ![How a WorkloadHardening is handled](docs/hardening-flow.svg)
@@ -145,9 +146,11 @@ DaemonSets in the namespaces, the operator sets what is missing:
 - **Evidence, not guesses**: Safe mode reads, from the pod status the kubelet reports, the user each
   container runs as. Only when the workload's rollout has finished, so every pod runs the current
   template, and every pod reports the same non-root user, does it set `runAsNonRoot`, and it pins
-  that UID and GID, which changes nothing at runtime. A workload whose pods run as root, or do not
-  report their user, gets a finding instead (`RunsAsRoot`, `UnknownUser`). That
-  is what keeps hardening from turning a running workload into one that cannot start.
+  that UID and GID, which changes nothing for the image that runs now. A workload whose pods run as
+  root, or do not report their user, gets a finding instead (`RunsAsRoot`, `UnknownUser`). That is
+  what keeps hardening from turning a running workload into one that cannot start. The kubelet reports
+  the user from Kubernetes 1.33, with a container runtime that supports it; on older nodes every
+  workload gets `UnknownUser`.
 - **Reported, never changed**: limits, `readOnlyRootFilesystem`, host namespaces, `hostPath`,
   `hostPort` and `runAsUser: 0`. A wrong limit gets a pod killed or throttled, and a read-only root file
   system breaks an app that writes to it, so these stay with the workload's owner.
@@ -183,9 +186,11 @@ DaemonSets in the namespaces, the operator sets what is missing:
   `pod-security.kubernetes.io/audit: restricted` to see what would be refused, then
   `pod-security.kubernetes.io/enforce: restricted`; or use a Kyverno policy.
 - **Never touched**: protected namespaces; namespaces and workloads labeled
-  `the-police.io/skip-hardening: "true"`; workloads managed by Argo CD or Flux, whose fix belongs in
-  Git; workloads another controller manages, such as a StatefulSet of the Prometheus Operator, which
-  would put its own template back. The status says why each one was left alone.
+  `the-police.io/skip-hardening: "true"`; workloads that Argo CD tracks by annotation or a Flux
+  Kustomization applies, whose fix belongs in Git; workloads another controller manages, such as a
+  StatefulSet of the Prometheus Operator, which would put its own template back. The status says why
+  each one was left alone. Argo CD's older tracking by label and Flux HelmReleases are not detected;
+  the opt-out label covers them.
 - **Deleting a request changes no workload.** A NetworkIsolation is a lasting state: it owns its
   policies, and the garbage collector deletes them with it, which is what the user asked for. A
   WorkloadHardening is an action with a record, like a Job: deleting the record does not undo the
@@ -201,8 +206,8 @@ DaemonSets in the namespaces, the operator sets what is missing:
   with retries, leader election and server-side apply. controller-runtime provides them; on client-go
   they would be the same code, written again.
 - **CRDs as the interface**: every request goes through the Kubernetes API, so RBAC decides who may
-  isolate or harden, the audit log records who did, and `kubectl` is the client. There is no HTTP API
-  to secure.
+  isolate or harden, the audit log records who did, and `kubectl` is the client. Apart from
+  `/metrics`, the operator has no HTTP endpoint to secure.
 - **One controller per action**, in `internal/isolation` and `internal/hardening`. The decisions,
   such as which policies to write, which pods to evict and what to change on a container, are pure
   functions, tested on their own.
@@ -345,15 +350,15 @@ The ones that matter most. [docs/limitations.md](docs/limitations.md) has the fu
 
 - A connection opened before an isolation keeps working until it closes, unless the side's pods are
   evicted.
-- Traffic through a NodePort or LoadBalancer Service, or through any proxy such as an ingress
-  controller, is not isolated. NodePort and LoadBalancer Services are reported.
+- Traffic that enters a NodePort or LoadBalancer Service on another node, or goes through any proxy
+  such as an ingress controller, is not isolated. NodePort and LoadBalancer Services are reported.
 - Isolation needs an agent that enforces ClusterNetworkPolicies, and on a node where it is down,
   nothing is isolated; the request reports it. Managed clusters such as EKS have their own agent,
   which the operator does not support.
 - Hardening changes a workload when asked, not afterwards: new workloads stay as they are.
 - Safe mode can still break a workload: `allowPrivilegeEscalation: false` stops setuid binaries, and
   the default seccomp profile blocks a few rarely used system calls. The status reports the failed
-  rollout, and undo takes the change back.
+  rollout, and undo takes the change back; a StatefulSet also needs its stuck pod deleted by hand.
 
 ## What I would do with more time
 
