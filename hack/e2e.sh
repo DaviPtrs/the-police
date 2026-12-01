@@ -143,6 +143,9 @@ B_FAR_IP=$(pod_ip e2e-b "$B_FAR")
 CP_IP=$($K get node the-police-control-plane -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
 
 echo "=== before any isolation, every path is open"
+# A Service rejects connections until its endpoints reach kube-proxy, which can lag behind the
+# rollout, and a rejected probe fails at once instead of waiting out its 3s timeout.
+until_state open e2e-a "$A" tcp "b.e2e-b:8080" || true
 matrix open
 
 echo "=== a connection opened before an isolation survives it (known limit); eviction cuts it"
