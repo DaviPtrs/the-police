@@ -315,8 +315,8 @@ func (r *Reconciler) send(ctx context.Context, wh *v1alpha1.WorkloadHardening, a
 // it was read. The controller's status updates change the resourceVersion too, but the plan was made
 // from the spec, which still holds.
 func (r *Reconciler) resendIfSpecUnchanged(ctx context.Context, wh *v1alpha1.WorkloadHardening, w workload, apply *unstructured.Unstructured, force bool) (string, error) {
-	latest := w.Object.DeepCopyObject().(client.Object)
-	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(w.Object), latest); err != nil {
+	latest := w.DeepCopyObject().(client.Object)
+	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(w), latest); err != nil {
 		return "", err
 	}
 	if latest.GetGeneration() != w.GetGeneration() {
