@@ -18,8 +18,8 @@ ENVTEST_K8S_VERSION = 1.37.0
 IMAGE = the-police/operator:dev
 CHATTER_IMAGE = the-police/chatter:dev
 NAMESPACE = the-police-station
-# Every command that touches a cluster names this context, so a missing .env fails instead of
-# reaching whatever cluster is current.
+# Every command that touches a cluster names this context, so none can reach whatever cluster is
+# current.
 KIND_CONTEXT = kind-the-police
 
 .PHONY: generate
