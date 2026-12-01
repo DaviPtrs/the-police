@@ -14,7 +14,7 @@ import (
 	"github.com/DaviPtrs/the-police/internal/testenv"
 )
 
-var k8sClient client.Client
+var k8sClient client.WithWatch
 
 func TestMain(m *testing.M) {
 	// Built before envtest starts, so a panic here leaves no API server running.
@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme})
+	k8sClient, err = client.NewWithWatch(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		stop()
 		fmt.Fprintln(os.Stderr, err)

@@ -1,6 +1,7 @@
 package hardening
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,9 +16,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/DaviPtrs/the-police/api/v1alpha1"
 	"github.com/DaviPtrs/the-police/internal/config"
@@ -544,6 +547,37 @@ func TestReconcileTracksRollout(t *testing.T) {
 	}
 	if got := metricValue(t, hardeningRollouts.WithLabelValues("rollout", "failed")); got != 1 {
 		t.Errorf("police_hardening_rollouts failed = %v, want 1", got)
+	}
+}
+
+// A run that fails half way is retried, and the retry finds nothing left to change on the workloads
+// the first attempt changed. Their rollouts must still be followed, or a broken one would never show.
+func TestReconcileRetryFollowsEveryRollout(t *testing.T) {
+	createNamespace(t, "retry")
+	for _, name := range []string{"done", "refused"} {
+		create(t, newDeployment("retry", name, corev1.Container{Name: "app", Image: "app"}))
+	}
+	wh := createHardening(t, "retry", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"retry"}, DryRun: ptr.To(false)})
+	refusals := 1
+	r := newReconciler()
+	r.Client = interceptor.NewClient(k8sClient, interceptor.Funcs{
+		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+			if named, ok := obj.(interface{ GetName() string }); ok && named.GetName() == "refused" && refusals > 0 {
+				refusals--
+				return errors.New("admission webhook denied the request")
+			}
+			return c.Apply(ctx, obj, opts...)
+		},
+	})
+
+	if err := reconcileOnce(t, r, wh); err == nil {
+		t.Fatal("the first attempt succeeded, want the refused apply to fail it")
+	}
+	reconcileResult(t, r, wh)
+
+	status := expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRollingOut)
+	if status.Summary.RollingOut != 2 {
+		t.Errorf("summary = %+v, want the rollouts of both deployments followed", status.Summary)
 	}
 }
 

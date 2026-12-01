@@ -78,8 +78,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		results, missing, runErr := r.run(ctx, &wh)
 		setStatus(&wh, results, missing, runErr, started)
 		// A failed run keeps the old observedGeneration, so the retry runs it again. Workloads
-		// already done get the same apply, which changes nothing.
+		// already done have nothing left to change.
 		err = runErr
+		if runErr == nil && wh.Status.AppliedAt != nil {
+			// After a retry, the workloads the first attempt changed show no changes, so the
+			// rollouts are counted from the label that every workload this request changed carries.
+			if trackErr := r.trackRollouts(ctx, &wh); trackErr != nil {
+				return ctrl.Result{}, trackErr
+			}
+		}
 	case wh.Status.Summary.RollingOut > 0:
 		logger.V(1).Info("Checking rollouts", "rollingOut", wh.Status.Summary.RollingOut)
 		err = r.trackRollouts(ctx, &wh)
