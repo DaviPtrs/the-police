@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -74,7 +75,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	result, enforceErr := r.enforce(ctx, &iso)
 	ready := meta.FindStatusCondition(iso.Status.Conditions, v1alpha1.ConditionReady)
-	if !iso.Spec.Enabled {
+	if !ptr.Deref(iso.Spec.Enabled, true) {
 		// Turned off on purpose, so nothing is missing: an alert on 0 would page for it.
 		isolationReady.DeleteLabelValues(iso.Name)
 	} else if ready != nil {
@@ -100,7 +101,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 // says when to run again.
 func (r *Reconciler) enforce(ctx context.Context, iso *v1alpha1.NetworkIsolation) (ctrl.Result, error) {
 	// Turning an isolation off always works, even when its spec is invalid or a namespace is protected.
-	if !iso.Spec.Enabled {
+	if !ptr.Deref(iso.Spec.Enabled, true) {
 		if err := r.deletePolicies(ctx, iso); err != nil {
 			return ctrl.Result{}, err
 		}

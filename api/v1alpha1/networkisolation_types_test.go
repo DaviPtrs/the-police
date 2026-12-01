@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -19,18 +19,10 @@ func validSpec() NetworkIsolationSpec {
 
 // Basic behaviour: the expected path of each function.
 
+// A client that leaves enabled out, a YAML manifest or Go code, gets an isolation that is on.
 func TestEnabledDefaultsToTrue(t *testing.T) {
 	ctx := context.Background()
-	// Unstructured, so the request really omits the field, as a YAML manifest would.
-	iso := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "the-police.io/v1alpha1",
-		"kind":       "NetworkIsolation",
-		"metadata":   map[string]any{"name": "enabled-omitted"},
-		"spec": map[string]any{
-			"a": map[string]any{"namespace": "tenant-a", "podSelector": map[string]any{}},
-			"b": map[string]any{"namespace": "tenant-b", "podSelector": map[string]any{}},
-		},
-	}}
+	iso := &NetworkIsolation{ObjectMeta: metav1.ObjectMeta{Name: "enabled-omitted"}, Spec: validSpec()}
 	if err := k8sClient.Create(ctx, iso); err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +31,8 @@ func TestEnabledDefaultsToTrue(t *testing.T) {
 	if err := k8sClient.Get(ctx, client.ObjectKey{Name: "enabled-omitted"}, &got); err != nil {
 		t.Fatal(err)
 	}
-	if !got.Spec.Enabled {
-		t.Error("spec.enabled should default to true when omitted")
+	if !ptr.Deref(got.Spec.Enabled, false) {
+		t.Errorf("spec.enabled = %v, want true when omitted", got.Spec.Enabled)
 	}
 }
 
@@ -74,12 +66,12 @@ func TestIsolationNameFitsInALabel(t *testing.T) {
 	}
 }
 
-// A false written by the Go client must stay false. With omitempty on the field, the client would
-// drop it and the API server default would turn the isolation back on.
+// A false written by the Go client must stay false. It is why the field is a pointer: Go leaves a
+// plain false bool out, and the API server default would turn the isolation back on.
 func TestEnabledFalseIsKept(t *testing.T) {
 	ctx := context.Background()
 	iso := &NetworkIsolation{ObjectMeta: metav1.ObjectMeta{Name: "enabled-false"}, Spec: validSpec()}
-	iso.Spec.Enabled = false
+	iso.Spec.Enabled = ptr.To(false)
 	if err := k8sClient.Create(ctx, iso); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +80,7 @@ func TestEnabledFalseIsKept(t *testing.T) {
 	if err := k8sClient.Get(ctx, client.ObjectKey{Name: "enabled-false"}, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Spec.Enabled {
+	if ptr.Deref(got.Spec.Enabled, true) {
 		t.Error("spec.enabled=false was stored as true")
 	}
 }

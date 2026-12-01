@@ -165,7 +165,7 @@ func TestReconcileDisabledDeletesPolicies(t *testing.T) {
 	}
 
 	base := iso.DeepCopy()
-	iso.Spec.Enabled = false
+	iso.Spec.Enabled = ptr.To(false)
 	if err := k8sClient.Patch(t.Context(), iso, client.MergeFrom(base)); err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +357,7 @@ func TestReconcileWarnsAboutNodePorts(t *testing.T) {
 
 	// A disabled isolation isolates nothing, so it warns about nothing.
 	base := iso.DeepCopy()
-	iso.Spec.Enabled = false
+	iso.Spec.Enabled = ptr.To(false)
 	if err := k8sClient.Patch(t.Context(), iso, client.MergeFrom(base)); err != nil {
 		t.Fatal(err)
 	}
@@ -432,9 +432,8 @@ func newReconciler(t *testing.T, name string, availableNodes int32) *Reconciler 
 
 func tenantSpec() v1alpha1.NetworkIsolationSpec {
 	return v1alpha1.NetworkIsolationSpec{
-		A:       v1alpha1.WorkloadSelector{Namespace: "tenant-a", PodSelector: labels("app", "gateway")},
-		B:       v1alpha1.WorkloadSelector{Namespace: "tenant-b", PodSelector: labels("app", "dashboard")},
-		Enabled: true,
+		A: v1alpha1.WorkloadSelector{Namespace: "tenant-a", PodSelector: labels("app", "gateway")},
+		B: v1alpha1.WorkloadSelector{Namespace: "tenant-b", PodSelector: labels("app", "dashboard")},
 	}
 }
 

@@ -34,10 +34,11 @@ type NetworkIsolationSpec struct {
 	// +required
 	B WorkloadSelector `json:"b"`
 
-	// enabled turns the isolation off when false. Deleting the resource also turns it off.
+	// enabled turns the isolation off when false. Deleting the resource also turns it off. A pointer, so
+	// that a client that leaves it out gets the default, true, and a false it sets is kept.
 	// +optional
 	// +kubebuilder:default=true
-	Enabled bool `json:"enabled"`
+	Enabled *bool `json:"enabled,omitempty"`
 }
 
 // NetworkIsolationStatus is the observed state of a NetworkIsolation.

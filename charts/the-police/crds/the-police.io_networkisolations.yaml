@@ -199,8 +199,9 @@ spec:
                 type: object
               enabled:
                 default: true
-                description: enabled turns the isolation off when false. Deleting
-                  the resource also turns it off.
+                description: |-
+                  enabled turns the isolation off when false. Deleting the resource also turns it off. A pointer, so
+                  that a client that leaves it out gets the default, true, and a false it sets is kept.
                 type: boolean
             required:
             - a
