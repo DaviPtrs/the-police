@@ -90,6 +90,11 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: set
+              undo:
+                description: |-
+                  undo removes what the operator set on the workloads this request hardened, and puts back the
+                  values that RestrictedOverwrite replaced. Like hardening, it only previews while dryRun is true.
+                type: boolean
             required:
             - namespaces
             type: object

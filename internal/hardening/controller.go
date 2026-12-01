@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -90,8 +91,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{}, err
 }
 
-// run hardens, or previews, the workloads of each namespace in the spec. A failure does not stop
-// the other namespaces and workloads; the failures are returned together.
+// run hardens the workloads of each namespace in the spec, or undoes the hardening, or previews
+// either. A failure does not stop the other namespaces and workloads; the failures are returned
+// together.
 func (r *Reconciler) run(ctx context.Context, wh *v1alpha1.WorkloadHardening) ([]v1alpha1.WorkloadResult, []string, error) {
 	var results []v1alpha1.WorkloadResult
 	var missing []string
@@ -108,13 +110,23 @@ func (r *Reconciler) run(ctx context.Context, wh *v1alpha1.WorkloadHardening) ([
 			continue
 		}
 
-		workloads, err := r.listWorkloads(ctx, name)
+		var options []client.ListOption
+		if wh.Spec.Undo {
+			// An undo only touches what this request hardened, which carries its label.
+			options = append(options, client.MatchingLabels{hardenedByLabel: wh.Name})
+		}
+		workloads, err := r.listWorkloads(ctx, name, options...)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("listing workloads in %s: %w", name, err))
 			continue
 		}
 		for _, w := range workloads {
-			result, err := r.harden(ctx, wh, &namespace, w)
+			var result v1alpha1.WorkloadResult
+			if wh.Spec.Undo {
+				result, err = r.undo(ctx, wh, &namespace, w)
+			} else {
+				result, err = r.harden(ctx, wh, &namespace, w)
+			}
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s %s/%s: %w", w.kind, name, w.GetName(), err))
 			}
@@ -174,29 +186,65 @@ func (r *Reconciler) harden(ctx context.Context, wh *v1alpha1.WorkloadHardening,
 	if err != nil {
 		return result, err
 	}
-	dryRun := ptr.Deref(wh.Spec.DryRun, true)
-	options := []client.ApplyOption{client.FieldOwner(fieldOwner)}
-	if dryRun {
-		options = append(options, client.DryRunAll)
-	}
-	if wh.Spec.Mode == v1alpha1.ModeRestrictedOverwrite {
-		// Replacing a value someone else set means taking that field over from them.
-		options = append(options, client.ForceOwnership)
-	}
-	err = r.Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), options...)
-	if apierrors.IsConflict(err) {
-		// Another owner holds a field the plan sets, or the workload changed after it was read.
-		result.Findings = append(result.Findings, "Conflict: "+err.Error())
-		return result, nil
-	}
+	// Replacing a value someone else set means taking that field over from them.
+	conflict, err := r.send(ctx, wh, apply, wh.Spec.Mode == v1alpha1.ModeRestrictedOverwrite)
 	if err != nil {
 		return result, err
 	}
-	if !dryRun {
+	if conflict != "" {
+		result.Findings = append(result.Findings, conflict)
+		return result, nil
+	}
+	if !ptr.Deref(wh.Spec.DryRun, true) {
 		log.FromContext(ctx).Info("Hardened workload", "kind", w.kind, "namespace", w.GetNamespace(), "name", w.GetName(), "changes", len(plan.Changes))
 	}
 	result.Changes = asStrings(plan.Changes)
 	return result, nil
+}
+
+// undo removes what the operator set on one workload this request hardened and sets back the values
+// RestrictedOverwrite replaced, or previews it with a dry run of the same apply.
+func (r *Reconciler) undo(ctx context.Context, wh *v1alpha1.WorkloadHardening, namespace *corev1.Namespace, w workload) (v1alpha1.WorkloadResult, error) {
+	result := v1alpha1.WorkloadResult{Kind: w.kind, Namespace: w.GetNamespace(), Name: w.GetName()}
+	if reason := skipReason(r.Config, namespace, w); reason != "" {
+		result.Skipped = reason
+		return result, nil
+	}
+
+	apply, undone, err := buildUndo(w.Object, w.spec)
+	if err != nil {
+		return result, err
+	}
+	conflict, err := r.send(ctx, wh, apply, false)
+	if err != nil {
+		return result, err
+	}
+	if conflict != "" {
+		result.Findings = append(result.Findings, conflict)
+		return result, nil
+	}
+	if !ptr.Deref(wh.Spec.DryRun, true) {
+		log.FromContext(ctx).Info("Reverted hardening", "kind", w.kind, "namespace", w.GetNamespace(), "name", w.GetName(), "changes", len(undone))
+	}
+	result.Changes = undone
+	return result, nil
+}
+
+// send applies a request, or dry-runs it in a preview. A conflict comes back as a finding instead of
+// an error: another owner holds a field the request sets, or the workload changed after it was read.
+func (r *Reconciler) send(ctx context.Context, wh *v1alpha1.WorkloadHardening, apply *unstructured.Unstructured, force bool) (string, error) {
+	options := []client.ApplyOption{client.FieldOwner(fieldOwner)}
+	if ptr.Deref(wh.Spec.DryRun, true) {
+		options = append(options, client.DryRunAll)
+	}
+	if force {
+		options = append(options, client.ForceOwnership)
+	}
+	err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), options...)
+	if apierrors.IsConflict(err) {
+		return "Conflict: " + err.Error(), nil
+	}
+	return "", err
 }
 
 // podsOf returns every pod the workload's selector matches, whatever its phase. A pod that does not
@@ -227,6 +275,9 @@ func setStatus(wh *v1alpha1.WorkloadHardening, results []v1alpha1.WorkloadResult
 		return
 	case ptr.Deref(wh.Spec.DryRun, true):
 		setReady(wh, metav1.ConditionTrue, v1alpha1.ReasonPreviewed, "dryRun is true, so nothing was changed")
+	case wh.Spec.Undo:
+		// The undo removes the hardened-by label, so its rollouts cannot be followed by it.
+		setReady(wh, metav1.ConditionTrue, v1alpha1.ReasonReverted, "the operator's changes were removed")
 	default:
 		wh.Status.AppliedAt = &started
 		// Every workload the apply changed starts a rollout.

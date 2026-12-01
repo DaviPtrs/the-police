@@ -315,6 +315,16 @@ for d in nginx agnhost; do
 done
 check "deployments labeled hardened-by" "$($K -n hardening-demo get deployments -l the-police.io/hardened-by=hardening-demo -o name | wc -l | tr -d ' ')" 4
 
+echo "=== hardening: undo takes back what the operator set"
+$K patch harden hardening-demo --type=merge -p '{"spec":{"undo":true}}' >/dev/null
+expect_reason harden/hardening-demo Reverted
+for d in nginx nginx-unprivileged agnhost chatter; do
+  $K -n hardening-demo rollout status "deployment/$d" --timeout=180s >/dev/null
+done
+check "chatter runAsNonRoot after the undo" "$(security_field chatter runAsNonRoot)" ""
+check "nginx seccomp profile after the undo" "$(security_field nginx seccompProfile.type)" ""
+check "deployments still labeled hardened-by" "$($K -n hardening-demo get deployments -l the-police.io/hardened-by -o name | wc -l | tr -d ' ')" 0
+
 echo
 if [ "$failures" -gt 0 ]; then
   echo "e2e: $failures mismatch(es)"

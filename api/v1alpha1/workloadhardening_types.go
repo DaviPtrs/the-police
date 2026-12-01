@@ -41,6 +41,11 @@ type WorkloadHardeningSpec struct {
 	// +optional
 	// +kubebuilder:default=true
 	DryRun *bool `json:"dryRun,omitempty"`
+
+	// undo removes what the operator set on the workloads this request hardened, and puts back the
+	// values that RestrictedOverwrite replaced. Like hardening, it only previews while dryRun is true.
+	// +optional
+	Undo bool `json:"undo,omitempty"`
 }
 
 // WorkloadHardeningStatus is the observed state of a WorkloadHardening.
@@ -120,6 +125,7 @@ const (
 	ReasonRollingOut    = "RollingOut"
 	ReasonRolloutFailed = "RolloutFailed"
 	ReasonApplied       = "Applied"
+	ReasonReverted      = "Reverted"
 )
 
 // +kubebuilder:object:root=true

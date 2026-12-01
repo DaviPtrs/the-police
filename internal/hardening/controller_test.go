@@ -227,6 +227,102 @@ func TestReconcileStatusIsCapped(t *testing.T) {
 	}
 }
 
+// An undo previews like an apply, then removes every field the operator set, its label included, so
+// the pod template is back to what it was. It only touches what this request hardened, and keeps
+// away from a workload that opted out since, like any run.
+func TestReconcileUndoRemovesWhatItSet(t *testing.T) {
+	r := newReconciler()
+	createNamespace(t, "undo")
+	web := newDeployment("undo", "web", corev1.Container{Name: "app", Image: "app"})
+	kept := newDeployment("undo", "kept", corev1.Container{Name: "app", Image: "app"})
+	for _, d := range []*appsv1.Deployment{web, kept} {
+		create(t, d)
+		createPod(t, d, runningAs("app", 1000))
+	}
+	before := getDeployment(t, web)
+	wh := createHardening(t, "undo", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"undo"}, DryRun: ptr.To(false)})
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+	hardened := getDeployment(t, web)
+	// Created after the run, so this request never hardened it.
+	create(t, newDeployment("undo", "later", corev1.Container{Name: "app", Image: "app"}))
+	optedOut := getDeployment(t, kept)
+	optedOut.Labels[optOutLabel] = "true"
+	if err := k8sClient.Update(t.Context(), optedOut); err != nil {
+		t.Fatal(err)
+	}
+
+	setSpec(t, wh, func(spec *v1alpha1.WorkloadHardeningSpec) { spec.Undo, spec.DryRun = true, ptr.To(true) })
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+	status := expectReady(t, wh, metav1.ConditionTrue, v1alpha1.ReasonPreviewed)
+	byName := map[string]v1alpha1.WorkloadResult{}
+	for _, result := range status.Workloads {
+		byName[result.Name] = result
+	}
+	if len(byName) != 2 || !slices.Contains(byName["web"].Changes, "app: securityContext.runAsNonRoot unset (was true)") || byName["kept"].Skipped == "" {
+		t.Errorf("status.workloads = %+v, want web with runAsNonRoot to unset and kept skipped", status.Workloads)
+	}
+	if got := getDeployment(t, web); got.Generation != hardened.Generation {
+		t.Error("the preview of the undo changed the deployment")
+	}
+
+	setSpec(t, wh, func(spec *v1alpha1.WorkloadHardeningSpec) { spec.DryRun = ptr.To(false) })
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+	expectReady(t, wh, metav1.ConditionTrue, v1alpha1.ReasonReverted)
+	got := getDeployment(t, web)
+	if diff := cmp.Diff(before.Spec.Template, got.Spec.Template); diff != "" {
+		t.Errorf("pod template after the undo mismatch (-before +after):\n%s", diff)
+	}
+	if _, labeled := got.Labels[hardenedByLabel]; labeled {
+		t.Errorf("labels = %v, want no %s", got.Labels, hardenedByLabel)
+	}
+	if !ptr.Deref(getDeployment(t, kept).Spec.Template.Spec.Containers[0].SecurityContext.RunAsNonRoot, false) {
+		t.Error("the undo changed kept, which opted out")
+	}
+}
+
+// An undo puts back the values RestrictedOverwrite replaced. Setting privileged back while the
+// operator's allowPrivilegeEscalation=false is still there would be rejected, so it is one apply.
+func TestReconcileUndoRestoresOverwrittenValues(t *testing.T) {
+	r := newReconciler()
+	createNamespace(t, "undo-overwrite")
+	security := &corev1.SecurityContext{
+		Privileged:   ptr.To(true),
+		Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}},
+	}
+	deployment := newDeployment("undo-overwrite", "web", corev1.Container{Name: "app", Image: "app", SecurityContext: security})
+	// Replaced through the container, so the undo must remove the container's value, not copy this one.
+	deployment.Spec.Template.Spec.SecurityContext = &corev1.PodSecurityContext{RunAsNonRoot: ptr.To(false)}
+	create(t, deployment)
+	before := getDeployment(t, deployment)
+	wh := createHardening(t, "undo-overwrite", v1alpha1.WorkloadHardeningSpec{
+		Namespaces: []string{"undo-overwrite"},
+		Mode:       v1alpha1.ModeRestrictedOverwrite,
+		DryRun:     ptr.To(false),
+	})
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+	if got := getDeployment(t, deployment).Spec.Template.Spec.Containers[0].SecurityContext; ptr.Deref(got.Privileged, true) {
+		t.Fatalf("securityContext after the overwrite = %+v, want privileged false", got)
+	}
+
+	setSpec(t, wh, func(spec *v1alpha1.WorkloadHardeningSpec) { spec.Undo = true })
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+
+	expectReady(t, wh, metav1.ConditionTrue, v1alpha1.ReasonReverted)
+	if diff := cmp.Diff(before.Spec.Template, getDeployment(t, deployment).Spec.Template); diff != "" {
+		t.Errorf("pod template after the undo mismatch (-before +after):\n%s", diff)
+	}
+}
+
 // The plan is made from the workload as it was read. If the workload changes before the apply, for
 // example to an image that runs as root, the apply is refused and reported, never forced through.
 func TestHardenReportsWorkloadChangedSinceRead(t *testing.T) {
@@ -536,4 +632,14 @@ func appliedByOperator(obj metav1.Object) bool {
 	return slices.ContainsFunc(obj.GetManagedFields(), func(entry metav1.ManagedFieldsEntry) bool {
 		return entry.Manager == fieldOwner && entry.Operation == metav1.ManagedFieldsOperationApply
 	})
+}
+
+// setSpec changes the spec of a WorkloadHardening, which starts a new generation.
+func setSpec(t *testing.T, wh *v1alpha1.WorkloadHardening, change func(*v1alpha1.WorkloadHardeningSpec)) {
+	t.Helper()
+	base := wh.DeepCopy()
+	change(&wh.Spec)
+	if err := k8sClient.Patch(t.Context(), wh, client.MergeFrom(base)); err != nil {
+		t.Fatal(err)
+	}
 }
