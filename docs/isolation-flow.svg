@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="525" height="720" viewBox="0 0 525 720" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#555"/>
+    </marker>
+    <style>
+      .panel { fill: #f7f7f8; stroke: #d0d0d5; }
+      .title { font-size: 16px; font-weight: 600; fill: #1f2328; }
+      .request { fill: #e8f0fe; stroke: #4a6fa5; }
+      .question { fill: #fff7e0; stroke: #b08900; }
+      .action { fill: #e9f7ef; stroke: #2e7d32; }
+      .stop { fill: #fdecea; stroke: #c62828; }
+      .note { fill: #ffffff; stroke: #8a8f98; stroke-dasharray: 4 3; }
+      .done { fill: #d7f0dd; stroke: #2e7d32; stroke-width: 2; }
+      text { fill: #1f2328; }
+      .small { font-size: 11px; fill: #4a4f57; }
+      .label { font-size: 11px; font-weight: 600; fill: #555; }
+      .line { stroke: #555; stroke-width: 1.4; fill: none; }
+      .dashed { stroke: #8a8f98; stroke-width: 1.2; stroke-dasharray: 4 3; fill: none; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="525" height="720" fill="#ffffff"/>
+
+  <rect class="panel" x="10" y="10" width="505" height="700" rx="10"/>
+  <text class="title" x="25" y="42">Network isolation</text>
+
+  <rect class="request" x="25" y="60" width="270" height="44" rx="8"/>
+  <text x="160" y="78" text-anchor="middle" font-weight="600">NetworkIsolation request</text>
+  <text x="160" y="95" text-anchor="middle" class="small">a and b: namespace + pod selector; enabled</text>
+  <path class="line" d="M 160 104 L 160 128" marker-end="url(#arrow)"/>
+
+  <rect class="question" x="25" y="130" width="270" height="44" rx="8"/>
+  <text x="160" y="156" text-anchor="middle">enabled?</text>
+  <path class="line" d="M 295 152 L 318 152" marker-end="url(#arrow)"/>
+  <text class="label" x="300" y="146">no</text>
+  <rect class="stop" x="320" y="130" width="180" height="44" rx="8"/>
+  <text x="410" y="148" text-anchor="middle">delete both policies</text>
+  <text x="410" y="164" text-anchor="middle" class="small">Ready False: Disabled</text>
+  <path class="line" d="M 160 174 L 160 198" marker-end="url(#arrow)"/>
+  <text class="label" x="166" y="190">yes</text>
+
+  <rect class="question" x="25" y="200" width="270" height="44" rx="8"/>
+  <text x="160" y="218" text-anchor="middle">valid spec, and no namespace</text>
+  <text x="160" y="234" text-anchor="middle">in the protected list?</text>
+  <path class="line" d="M 295 222 L 318 222" marker-end="url(#arrow)"/>
+  <text class="label" x="300" y="216">no</text>
+  <rect class="stop" x="320" y="200" width="180" height="44" rx="8"/>
+  <text x="410" y="218" text-anchor="middle">write no policy</text>
+  <text x="410" y="234" text-anchor="middle" class="small">Ready False: refused, and why</text>
+  <path class="line" d="M 160 244 L 160 268" marker-end="url(#arrow)"/>
+  <text class="label" x="166" y="260">yes</text>
+
+  <rect class="action" x="25" y="270" width="270" height="56" rx="8"/>
+  <text x="160" y="290" text-anchor="middle">apply two ClusterNetworkPolicies</text>
+  <text x="160" y="306" text-anchor="middle" class="small">Admin tier, Deny a to b and b to a,</text>
+  <text x="160" y="320" text-anchor="middle" class="small">owned by the request</text>
+  <path class="line" d="M 160 326 L 160 350" marker-end="url(#arrow)"/>
+
+  <rect class="question" x="25" y="352" width="270" height="44" rx="8"/>
+  <text x="160" y="370" text-anchor="middle">a NodePort or LoadBalancer Service</text>
+  <text x="160" y="386" text-anchor="middle">selects isolated pods?</text>
+  <path class="dashed" d="M 295 374 L 318 374" marker-end="url(#arrow)"/>
+  <text class="label" x="298" y="368">yes</text>
+  <rect class="note" x="320" y="352" width="180" height="44" rx="8"/>
+  <text x="410" y="370" text-anchor="middle">Exposed True: a warning,</text>
+  <text x="410" y="386" text-anchor="middle" class="small">node ports are not covered</text>
+  <path class="line" d="M 160 396 L 160 420" marker-end="url(#arrow)"/>
+
+  <rect class="question" x="25" y="422" width="270" height="44" rx="8"/>
+  <text x="160" y="440" text-anchor="middle">the agent that enforces the policies</text>
+  <text x="160" y="456" text-anchor="middle">runs on every node?</text>
+  <path class="line" d="M 295 444 L 318 444" marker-end="url(#arrow)"/>
+  <text class="label" x="300" y="438">no</text>
+  <rect class="stop" x="320" y="422" width="180" height="44" rx="8"/>
+  <text x="410" y="440" text-anchor="middle">not enforced yet</text>
+  <text x="410" y="456" text-anchor="middle" class="small">Ready False: EnforcerUnavailable</text>
+  <path class="line" d="M 160 466 L 160 490" marker-end="url(#arrow)"/>
+  <text class="label" x="166" y="482">yes</text>
+
+  <rect class="action" x="25" y="492" width="270" height="56" rx="8"/>
+  <text x="160" y="512" text-anchor="middle">if asked: evict the pods running before,</text>
+  <text x="160" y="528" text-anchor="middle">once per spec generation, to cut</text>
+  <text x="160" y="542" text-anchor="middle">the connections they kept open</text>
+  <path class="dashed" d="M 295 520 L 318 520" marker-end="url(#arrow)"/>
+  <rect class="note" x="320" y="498" width="180" height="44" rx="8"/>
+  <text x="410" y="516" text-anchor="middle">held by a PodDisruptionBudget:</text>
+  <text x="410" y="532" text-anchor="middle" class="small">EvictionPending, retry in 30s</text>
+  <path class="line" d="M 160 548 L 160 572" marker-end="url(#arrow)"/>
+
+  <rect class="done" x="25" y="574" width="270" height="40" rx="8"/>
+  <text x="160" y="599" text-anchor="middle" font-weight="600">Ready True: Enforced</text>
+
+  <text class="small" x="25" y="648">Runs again when the spec, one of its policies, the agent or a Service changes.</text>
+  <text class="small" x="25" y="666">Deleting the request deletes its policies through the garbage collector,</text>
+  <text class="small" x="25" y="682">even with the operator stopped: the traffic comes back.</text>
+</svg>

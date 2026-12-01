@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="525" height="720" viewBox="0 0 525 720" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#555"/>
+    </marker>
+    <style>
+      .panel { fill: #f7f7f8; stroke: #d0d0d5; }
+      .title { font-size: 16px; font-weight: 600; fill: #1f2328; }
+      .request { fill: #e8f0fe; stroke: #4a6fa5; }
+      .question { fill: #fff7e0; stroke: #b08900; }
+      .action { fill: #e9f7ef; stroke: #2e7d32; }
+      .stop { fill: #fdecea; stroke: #c62828; }
+      .note { fill: #ffffff; stroke: #8a8f98; stroke-dasharray: 4 3; }
+      .done { fill: #d7f0dd; stroke: #2e7d32; stroke-width: 2; }
+      text { fill: #1f2328; }
+      .small { font-size: 11px; fill: #4a4f57; }
+      .label { font-size: 11px; font-weight: 600; fill: #555; }
+      .line { stroke: #555; stroke-width: 1.4; fill: none; }
+      .dashed { stroke: #8a8f98; stroke-width: 1.2; stroke-dasharray: 4 3; fill: none; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="525" height="720" fill="#ffffff"/>
+
+  <g transform="translate(-515 0)">
+    <rect class="panel" x="525" y="10" width="505" height="700" rx="10"/>
+    <text class="title" x="540" y="42">Workload hardening</text>
+
+    <rect class="request" x="540" y="60" width="270" height="44" rx="8"/>
+    <text x="675" y="78" text-anchor="middle" font-weight="600">WorkloadHardening request</text>
+    <text x="675" y="95" text-anchor="middle" class="small">namespaces, mode, dryRun (default true), undo</text>
+    <path class="line" d="M 675 104 L 675 128" marker-end="url(#arrow)"/>
+
+    <rect class="question" x="540" y="130" width="270" height="44" rx="8"/>
+    <text x="675" y="148" text-anchor="middle">a spec generation that</text>
+    <text x="675" y="164" text-anchor="middle">has not run yet?</text>
+    <path class="line" d="M 810 152 L 833 152" marker-end="url(#arrow)"/>
+    <text class="label" x="815" y="146">no</text>
+    <rect class="note" x="835" y="130" width="180" height="44" rx="8"/>
+    <text x="925" y="148" text-anchor="middle">only follow its rollouts,</text>
+    <text x="925" y="164" text-anchor="middle" class="small">every 10s, until they end</text>
+    <path class="line" d="M 675 174 L 675 198" marker-end="url(#arrow)"/>
+    <text class="label" x="681" y="190">yes</text>
+
+    <rect class="action" x="540" y="200" width="270" height="44" rx="8"/>
+    <text x="675" y="218" text-anchor="middle">for each Deployment, StatefulSet</text>
+    <text x="675" y="234" text-anchor="middle">and DaemonSet of the namespaces</text>
+    <path class="line" d="M 675 244 L 675 268" marker-end="url(#arrow)"/>
+
+    <rect class="question" x="540" y="270" width="270" height="44" rx="8"/>
+    <text x="675" y="288" text-anchor="middle">protected namespace, opted out,</text>
+    <text x="675" y="304" text-anchor="middle">or managed by Argo CD or Flux?</text>
+    <path class="line" d="M 810 292 L 833 292" marker-end="url(#arrow)"/>
+    <text class="label" x="813" y="286">yes</text>
+    <rect class="stop" x="835" y="270" width="180" height="44" rx="8"/>
+    <text x="925" y="288" text-anchor="middle">left alone</text>
+    <text x="925" y="304" text-anchor="middle" class="small">the reason goes in the status</text>
+    <path class="line" d="M 675 314 L 675 338" marker-end="url(#arrow)"/>
+    <text class="label" x="681" y="330">no</text>
+
+    <rect class="question" x="540" y="340" width="270" height="44" rx="8"/>
+    <text x="675" y="366" text-anchor="middle">undo?</text>
+    <path class="line" d="M 810 362 L 833 362" marker-end="url(#arrow)"/>
+    <text class="label" x="813" y="356">yes</text>
+    <rect class="action" x="835" y="334" width="180" height="56" rx="8"/>
+    <text x="925" y="352" text-anchor="middle">one apply that keeps only</text>
+    <text x="925" y="368" text-anchor="middle">the values it replaced</text>
+    <text x="925" y="384" text-anchor="middle" class="small">Ready True: Reverted</text>
+    <path class="line" d="M 675 384 L 675 408" marker-end="url(#arrow)"/>
+    <text class="label" x="681" y="400">no</text>
+
+    <rect class="action" x="540" y="410" width="270" height="70" rx="8"/>
+    <text x="675" y="430" text-anchor="middle">plan the missing fields of the restricted</text>
+    <text x="675" y="446" text-anchor="middle">Pod Security Standard, and requests.</text>
+    <text x="675" y="462" text-anchor="middle" class="small">Safe mode sets non-root only where every pod</text>
+    <text x="675" y="476" text-anchor="middle" class="small">already reports a non-root user</text>
+    <path class="line" d="M 675 480 L 675 504" marker-end="url(#arrow)"/>
+
+    <rect class="action" x="540" y="506" width="270" height="56" rx="8"/>
+    <text x="675" y="526" text-anchor="middle">server-side apply as field manager</text>
+    <text x="675" y="542" text-anchor="middle">the-police, with the hardened-by label</text>
+    <text x="675" y="556" text-anchor="middle" class="small">a dry run of the same apply in a preview</text>
+    <path class="line" d="M 675 562 L 675 584" marker-end="url(#arrow)"/>
+
+    <rect class="done" x="540" y="586" width="270" height="44" rx="8"/>
+    <text x="675" y="604" text-anchor="middle" font-weight="600">Previewed, or RollingOut</text>
+    <text x="675" y="620" text-anchor="middle" class="small">then Applied or RolloutFailed</text>
+
+    <text class="small" x="540" y="660">One run per spec generation, like a Job: edit the spec to run again.</text>
+    <text class="small" x="540" y="678">Deleting the request changes no workload; undo is the explicit way back.</text>
+  </g>
+</svg>
