@@ -239,6 +239,10 @@ for p in $($K -n the-police-station get pods -l app.kubernetes.io/name=the-polic
   leaders=$((leaders + ${status:-0}))
 done
 check "replicas reporting themselves leader" "$leaders" 1
+holder=$($K -n the-police-station get lease the-police -o jsonpath='{.spec.holderIdentity}')
+ready=$($K get --raw "/api/v1/namespaces/the-police-station/pods/${holder%%_*}:8080/proxy/metrics" |
+  awk '/^police_isolation_ready\{isolation="e2e-ab"\}/ {print $2}')
+check "police_isolation_ready of e2e-ab on the leader" "$ready" 1
 forbidden=$($K -n the-police-station logs -l app.kubernetes.io/name=the-police --tail=-1 | grep -ci forbidden || true)
 check "permission errors in the operator logs" "$forbidden" 0
 

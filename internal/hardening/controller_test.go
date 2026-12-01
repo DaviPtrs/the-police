@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -49,6 +51,9 @@ func TestReconcileDryRunChangesNothing(t *testing.T) {
 	if diff := cmp.Diff(want, status.Workloads[0].Changes); diff != "" {
 		t.Errorf("previewed changes mismatch (-want +got):\n%s", diff)
 	}
+	if got := metricValue(t, hardeningFindings.WithLabelValues("preview", "preview", "NoMemoryLimit")); got != 1 {
+		t.Errorf("police_hardening_findings for NoMemoryLimit = %v, want 1", got)
+	}
 }
 
 // Applying sets the planned fields with the operator as their field manager, so the workload's
@@ -78,6 +83,9 @@ func TestReconcileApplySetsFieldsWithOwner(t *testing.T) {
 	}
 	if got.Labels[hardenedByLabel] != "apply" {
 		t.Errorf("labels = %v, want %s=apply", got.Labels, hardenedByLabel)
+	}
+	if got := metricValue(t, hardeningChanges.WithLabelValues("apply", "securityContext.runAsNonRoot")); got != 1 {
+		t.Errorf("police_hardening_changes_total for runAsNonRoot = %v, want 1", got)
 	}
 	expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRollingOut)
 }
@@ -284,6 +292,10 @@ func TestReconcileUndoRemovesWhatItSet(t *testing.T) {
 	if !ptr.Deref(getDeployment(t, kept).Spec.Template.Spec.Containers[0].SecurityContext.RunAsNonRoot, false) {
 		t.Error("the undo changed kept, which opted out")
 	}
+	// Each run counts the findings from zero, and an undo reports none.
+	if left := hardeningFindings.DeletePartialMatch(prometheus.Labels{"request": "undo"}); left != 0 {
+		t.Errorf("police_hardening_findings has %d series left from the run before the undo", left)
+	}
 }
 
 // An undo puts back the values RestrictedOverwrite replaced. Setting privileged back while the
@@ -336,7 +348,7 @@ func TestHardenReportsWorkloadChangedSinceRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wh := &v1alpha1.WorkloadHardening{Spec: v1alpha1.WorkloadHardeningSpec{Mode: v1alpha1.ModeSafe, DryRun: ptr.To(false)}}
+	wh := &v1alpha1.WorkloadHardening{ObjectMeta: metav1.ObjectMeta{Name: "changed"}, Spec: v1alpha1.WorkloadHardeningSpec{Mode: v1alpha1.ModeSafe, DryRun: ptr.To(false)}}
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "changed"}}
 	w := workload{Object: read, kind: "Deployment", selector: read.Spec.Selector, spec: read.Spec.Template.Spec}
 	result, err := r.harden(t.Context(), wh, namespace, w)
@@ -347,6 +359,9 @@ func TestHardenReportsWorkloadChangedSinceRead(t *testing.T) {
 	conflict := slices.ContainsFunc(result.Findings, func(f string) bool { return strings.HasPrefix(f, "Conflict: ") })
 	if len(result.Changes) != 0 || !conflict {
 		t.Errorf("result = %+v, want no changes and a Conflict finding", result)
+	}
+	if got := metricValue(t, hardeningFindings.WithLabelValues("changed", "changed", "Conflict")); got != 1 {
+		t.Errorf("police_hardening_findings for Conflict = %v, want 1", got)
 	}
 }
 
@@ -398,6 +413,33 @@ func TestReconcileTracksRollout(t *testing.T) {
 	ready := meta.FindStatusCondition(status.Conditions, v1alpha1.ConditionReady)
 	if wantMessage := "not rolled out: Deployment rollout/broken; still rolling out: 0"; ready.Message != wantMessage {
 		t.Errorf("Ready message = %q, want %q", ready.Message, wantMessage)
+	}
+	if got := metricValue(t, hardeningRollouts.WithLabelValues("rollout", "failed")); got != 1 {
+		t.Errorf("police_hardening_rollouts failed = %v, want 1", got)
+	}
+}
+
+// A deleted request stops being reported, or its last findings would look current forever.
+func TestReconcileForgetsDeletedRequest(t *testing.T) {
+	r := newReconciler()
+	createNamespace(t, "forgets")
+	create(t, newDeployment("forgets", "web", corev1.Container{Name: "app", Image: "app"}))
+	wh := createHardening(t, "forgets", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"forgets"}})
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := k8sClient.Delete(t.Context(), wh); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, vec := range map[string]*prometheus.GaugeVec{"police_hardening_findings": hardeningFindings, "police_hardening_rollouts": hardeningRollouts} {
+		if left := vec.DeletePartialMatch(prometheus.Labels{"request": "forgets"}); left != 0 {
+			t.Errorf("%s still has %d series for the deleted request", name, left)
+		}
 	}
 }
 
@@ -642,4 +684,17 @@ func setSpec(t *testing.T, wh *v1alpha1.WorkloadHardening, change func(*v1alpha1
 	if err := k8sClient.Patch(t.Context(), wh, client.MergeFrom(base)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// metricValue reads the value of one gauge or counter series.
+func metricValue(t *testing.T, m prometheus.Metric) float64 {
+	t.Helper()
+	var out dto.Metric
+	if err := m.Write(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Gauge != nil {
+		return out.Gauge.GetValue()
+	}
+	return out.Counter.GetValue()
 }

@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -36,6 +38,9 @@ func TestReconcileCreatesPolicies(t *testing.T) {
 
 	expectPolicies(t, iso)
 	expectReady(t, iso, metav1.ConditionTrue, v1alpha1.ReasonEnforced)
+	if got := metricValue(t, isolationReady.WithLabelValues(iso.Name)); got != 1 {
+		t.Errorf("police_isolation_ready = %v, want 1", got)
+	}
 }
 
 // The agent lets traffic through on a node where it is down, so the isolation must not claim to be
@@ -50,6 +55,9 @@ func TestReconcileWaitsForEnforcer(t *testing.T) {
 
 	expectPolicies(t, iso)
 	expectReady(t, iso, metav1.ConditionFalse, v1alpha1.ReasonEnforcerUnavailable)
+	if got := metricValue(t, isolationReady.WithLabelValues(iso.Name)); got != 0 {
+		t.Errorf("police_isolation_ready = %v, want 0", got)
+	}
 }
 
 // Deleting and recreating a policy would leave a moment with no isolation, so an edit must update
@@ -201,6 +209,29 @@ func TestReconcileEvictsOncePerGeneration(t *testing.T) {
 		t.Error("a new spec generation did not start a new eviction")
 	}
 	expectReady(t, iso, metav1.ConditionTrue, v1alpha1.ReasonEnforced)
+	if got := metricValue(t, isolationEvictions.WithLabelValues(iso.Name)); got != 2 {
+		t.Errorf("police_isolation_evictions_total = %v, want 2", got)
+	}
+}
+
+// A deleted isolation stops being reported, or its last value would look like a live one forever.
+func TestReconcileForgetsDeletedIsolation(t *testing.T) {
+	r := newReconciler(t, "forgets", 2)
+	iso := createIsolation(t, "forgets", tenantSpec())
+	if err := reconcileOnce(t, r, iso); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := k8sClient.Delete(t.Context(), iso); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileOnce(t, r, iso); err != nil {
+		t.Fatal(err)
+	}
+
+	if isolationReady.DeleteLabelValues(iso.Name) {
+		t.Error("police_isolation_ready still has a series for the deleted isolation")
+	}
 }
 
 // A PodDisruptionBudget can hold pods back. The isolation is not Ready until every pod that was
@@ -421,4 +452,17 @@ func podExists(t *testing.T, pod *corev1.Pod) bool {
 		t.Fatal(err)
 	}
 	return err == nil
+}
+
+// metricValue reads the value of one gauge or counter series.
+func metricValue(t *testing.T, m prometheus.Metric) float64 {
+	t.Helper()
+	var out dto.Metric
+	if err := m.Write(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Gauge != nil {
+		return out.Gauge.GetValue()
+	}
+	return out.Counter.GetValue()
 }

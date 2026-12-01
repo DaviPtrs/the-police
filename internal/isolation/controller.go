@@ -50,6 +50,9 @@ type Reconciler struct {
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var iso v1alpha1.NetworkIsolation
 	if err := r.Get(ctx, req.NamespacedName, &iso); err != nil {
+		if apierrors.IsNotFound(err) {
+			forgetIsolation(req.Name)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !iso.DeletionTimestamp.IsZero() {
@@ -59,9 +62,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	base := iso.DeepCopy()
 
 	result, enforceErr := r.enforce(ctx, &iso)
+	ready := meta.FindStatusCondition(iso.Status.Conditions, v1alpha1.ConditionReady)
+	if ready != nil {
+		enforced := 0.0
+		if ready.Status == metav1.ConditionTrue {
+			enforced = 1
+		}
+		isolationReady.WithLabelValues(iso.Name).Set(enforced)
+	}
 	// Errors are logged by controller-runtime; this records the decisions that are not errors.
 	if enforceErr == nil {
-		ready := meta.FindStatusCondition(iso.Status.Conditions, v1alpha1.ConditionReady)
 		log.FromContext(ctx).V(1).Info("Decided", "ready", ready.Status, "reason", ready.Reason, "message", ready.Message, "requeueAfter", result.RequeueAfter)
 	}
 

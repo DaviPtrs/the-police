@@ -59,6 +59,9 @@ type workload struct {
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var wh v1alpha1.WorkloadHardening
 	if err := r.Get(ctx, req.NamespacedName, &wh); err != nil {
+		if apierrors.IsNotFound(err) {
+			forgetRequest(req.Name)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !wh.DeletionTimestamp.IsZero() {
@@ -91,6 +94,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		logger.V(1).Info("Decided", "reason", ready.Reason, "message", ready.Message, "summary", wh.Status.Summary)
 	}
 
+	recordRollouts(wh.Name, wh.Status.Summary)
 	if patchErr := r.Status().Patch(ctx, &wh, client.MergeFrom(base)); patchErr != nil {
 		return ctrl.Result{}, fmt.Errorf("patching status: %w", patchErr)
 	}
@@ -104,6 +108,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 // either. A failure does not stop the other namespaces and workloads; the failures are returned
 // together.
 func (r *Reconciler) run(ctx context.Context, wh *v1alpha1.WorkloadHardening) ([]v1alpha1.WorkloadResult, []string, error) {
+	resetFindings(wh.Name)
 	var results []v1alpha1.WorkloadResult
 	var missing []string
 	var errs []error
@@ -189,6 +194,9 @@ func (r *Reconciler) harden(ctx context.Context, wh *v1alpha1.WorkloadHardening,
 	}
 	plan := planPodSpec(w.spec, observedIdentities(pods), wh.Spec.Mode, r.Config.Hardening.DefaultRequests)
 	logger.V(1).Info("Planned", "changes", len(plan.Changes), "findings", len(plan.Findings))
+	for _, finding := range plan.Findings {
+		hardeningFindings.WithLabelValues(wh.Name, w.GetNamespace(), finding.Code).Inc()
+	}
 	result.Findings = asStrings(plan.Findings)
 	if len(plan.Changes) == 0 {
 		return result, nil
@@ -204,11 +212,15 @@ func (r *Reconciler) harden(ctx context.Context, wh *v1alpha1.WorkloadHardening,
 		return result, err
 	}
 	if conflict != "" {
+		hardeningFindings.WithLabelValues(wh.Name, w.GetNamespace(), "Conflict").Inc()
 		result.Findings = append(result.Findings, conflict)
 		return result, nil
 	}
 	if !ptr.Deref(wh.Spec.DryRun, true) {
 		logger.Info("Hardened workload", "changes", len(plan.Changes))
+		for _, change := range plan.Changes {
+			hardeningChanges.WithLabelValues(w.GetNamespace(), change.Field).Inc()
+		}
 	}
 	result.Changes = asStrings(plan.Changes)
 	return result, nil
@@ -235,6 +247,7 @@ func (r *Reconciler) undo(ctx context.Context, wh *v1alpha1.WorkloadHardening, n
 		return result, err
 	}
 	if conflict != "" {
+		hardeningFindings.WithLabelValues(wh.Name, w.GetNamespace(), "Conflict").Inc()
 		result.Findings = append(result.Findings, conflict)
 		return result, nil
 	}

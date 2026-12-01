@@ -84,6 +84,7 @@ func (r *Reconciler) evictSide(ctx context.Context, iso *v1alpha1.NetworkIsolati
 		}
 	}
 
+	isolationEvictions.WithLabelValues(iso.Name).Add(float64(len(evicted)))
 	if len(evicted)+len(held)+len(skipped) > 0 {
 		log.FromContext(ctx).Info("Evicted pods", "podNamespace", side.Namespace, "evicted", evicted, "held", held, "skipped", skipped)
 
