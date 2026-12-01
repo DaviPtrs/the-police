@@ -347,7 +347,13 @@ func setStatus(wh *v1alpha1.WorkloadHardening, results []v1alpha1.WorkloadResult
 
 	switch {
 	case runErr != nil:
-		setReady(wh, metav1.ConditionFalse, v1alpha1.ReasonApplyFailed, runErr.Error())
+		// One line per failure. The API server refuses a message over 32768 bytes, and then the
+		// status, with what the run did, could not be saved at all.
+		lines := strings.Split(runErr.Error(), "\n")
+		if len(lines) > maxFailedNames {
+			lines = append(lines[:maxFailedNames], fmt.Sprintf("and %d more", len(lines)-maxFailedNames))
+		}
+		setReady(wh, metav1.ConditionFalse, v1alpha1.ReasonApplyFailed, strings.Join(lines, "\n"))
 		return
 	case ptr.Deref(wh.Spec.DryRun, true):
 		setReady(wh, metav1.ConditionTrue, v1alpha1.ReasonPreviewed, "dryRun is true, so nothing was changed")

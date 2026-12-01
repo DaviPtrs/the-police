@@ -354,6 +354,23 @@ func TestSetRolloutReadyNamesTheFirstFailures(t *testing.T) {
 
 // Tricky cases: edges that are easy to get wrong. The comment above each test says why.
 
+// A run that fails on many workloads must still save its status. The API server refuses a condition
+// message over 32768 bytes, so the message names only the first failures.
+func TestSetStatusNamesTheFirstFailures(t *testing.T) {
+	var errs []error
+	for i := range maxFailedNames + 2 {
+		errs = append(errs, fmt.Errorf("Deployment shop/web-%02d: admission webhook denied the request", i))
+	}
+	wh := &v1alpha1.WorkloadHardening{}
+
+	setStatus(wh, nil, nil, errors.Join(errs...), metav1.Now())
+
+	ready := meta.FindStatusCondition(wh.Status.Conditions, v1alpha1.ConditionReady)
+	if want := "web-09: admission webhook denied the request\nand 2 more"; !strings.HasSuffix(ready.Message, want) {
+		t.Errorf("Ready message = %q, want it to end with %q", ready.Message, want)
+	}
+}
+
 // Server-side apply removes the fields an owner leaves out of its apply, so the second run must
 // send the first run's fields again, or it would undo them and roll the pods out twice. Its new
 // fields must also keep the container order: server-side apply reorders a list to match the
