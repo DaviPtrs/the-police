@@ -44,13 +44,15 @@ func TestEnabledDefaultsToTrue(t *testing.T) {
 	}
 }
 
-func TestEmptyNamespaceIsRejected(t *testing.T) {
-	iso := &NetworkIsolation{ObjectMeta: metav1.ObjectMeta{Name: "empty-namespace"}, Spec: validSpec()}
-	iso.Spec.A.Namespace = ""
+func TestInvalidNamespaceIsRejected(t *testing.T) {
+	for _, namespace := range []string{"", "Tenant-A"} {
+		iso := &NetworkIsolation{ObjectMeta: metav1.ObjectMeta{Name: "invalid-namespace"}, Spec: validSpec()}
+		iso.Spec.A.Namespace = namespace
 
-	err := k8sClient.Create(context.Background(), iso)
-	if err == nil || !strings.Contains(err.Error(), "spec.a.namespace") {
-		t.Errorf("Create() error = %v, want a validation error on spec.a.namespace", err)
+		err := k8sClient.Create(context.Background(), iso)
+		if err == nil || !strings.Contains(err.Error(), "spec.a.namespace") {
+			t.Errorf("Create() with namespace %q: error = %v, want a validation error on spec.a.namespace", namespace, err)
+		}
 	}
 }
 

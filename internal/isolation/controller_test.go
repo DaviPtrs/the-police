@@ -371,6 +371,25 @@ func TestReconcileWarnsAboutNodePorts(t *testing.T) {
 
 // newReconciler returns a Reconciler whose enforcer is a DaemonSet scheduled on two nodes, with the
 // agent available on availableNodes of them.
+// A side in a namespace that does not exist, as after a typo, selects no pods. In an incident, an
+// isolation that said Enforced then would hide that the traffic still flows.
+func TestReconcileReportsMissingNamespace(t *testing.T) {
+	r := newReconciler(t, "missing", 2)
+	spec := tenantSpec()
+	spec.B.Namespace = "tenat-b"
+	iso := createIsolation(t, "missing", spec)
+
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(iso)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	expectReady(t, iso, metav1.ConditionFalse, v1alpha1.ReasonNamespaceNotFound)
+	if result.RequeueAfter != namespaceRetryInterval {
+		t.Errorf("RequeueAfter = %v, want %v, to find the namespace once it is created", result.RequeueAfter, namespaceRetryInterval)
+	}
+}
+
 func newReconciler(t *testing.T, name string, availableNodes int32) *Reconciler {
 	t.Helper()
 	match := map[string]string{"app": name}

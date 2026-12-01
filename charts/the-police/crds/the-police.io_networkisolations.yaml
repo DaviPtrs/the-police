@@ -77,7 +77,8 @@ spec:
                     description: |-
                       namespace holding the workload, matched by name. The name label cannot be changed, so a tenant
                       cannot move its namespace out of an isolation by relabelling it.
-                    minLength: 1
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                     type: string
                   podSelector:
                     description: podSelector selects the pods within the namespace.
@@ -142,7 +143,8 @@ spec:
                     description: |-
                       namespace holding the workload, matched by name. The name label cannot be changed, so a tenant
                       cannot move its namespace out of an isolation by relabelling it.
-                    minLength: 1
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                     type: string
                   podSelector:
                     description: podSelector selects the pods within the namespace.

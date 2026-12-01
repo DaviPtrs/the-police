@@ -10,7 +10,8 @@ type WorkloadSelector struct {
 	// namespace holding the workload, matched by name. The name label cannot be changed, so a tenant
 	// cannot move its namespace out of an isolation by relabelling it.
 	// +required
-	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	Namespace string `json:"namespace"`
 
 	// podSelector selects the pods within the namespace. An empty selector selects every pod.
@@ -121,6 +122,7 @@ const (
 	ReasonInvalidSpec         = "InvalidSpec"
 	ReasonApplyFailed         = "ApplyFailed"
 	ReasonEvictionPending     = "EvictionPending"
+	ReasonNamespaceNotFound   = "NamespaceNotFound"
 )
 
 // Condition type and reasons that warn when NodePort or LoadBalancer Services expose isolated pods:

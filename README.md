@@ -97,6 +97,8 @@ spec:
 - **Ready means enforced**: `Ready` is `True` only when both policies are applied and the agent runs on
   every node. On a node where the agent is down, nothing is enforced, so the request reports
   `EnforcerUnavailable` instead of claiming otherwise. A policy deleted or edited by hand is restored.
+  A side whose namespace does not exist, as after a typo, selects no pods: the request reports
+  `NamespaceNotFound` and looks again every 30 seconds.
 - **Never touched**: a request that names a protected namespace (kube-system, kube-public,
   kube-node-lease, local-path-storage and the operator's own) is refused before any policy is written.
   Isolating CoreDNS would take the cluster's DNS down.

@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -27,6 +30,10 @@ import (
 	"github.com/DaviPtrs/the-police/internal/config"
 )
 
+// namespaceRetryInterval is how long a reconcile waits before it looks again for a namespace that does
+// not exist.
+const namespaceRetryInterval = 30 * time.Second
+
 // Reconciler keeps the ClusterNetworkPolicies of each NetworkIsolation in line with its spec.
 type Reconciler struct {
 	client.Client
@@ -44,6 +51,7 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=apps,resources=daemonsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
 // +kubebuilder:rbac:groups="",resources=services,verbs=list;watch
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=list;watch
 // +kubebuilder:rbac:groups="",resources=pods/eviction,verbs=create
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
@@ -121,6 +129,16 @@ func (r *Reconciler) enforce(ctx context.Context, iso *v1alpha1.NetworkIsolation
 	}
 	setExposed(iso, exposing)
 
+	missing, err := r.missingNamespaces(ctx, iso)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if len(missing) > 0 {
+		message := fmt.Sprintf("namespace %s does not exist, so its side selects no pods", strings.Join(missing, " and "))
+		setReady(iso, metav1.ConditionFalse, v1alpha1.ReasonNamespaceNotFound, message)
+		return ctrl.Result{RequeueAfter: namespaceRetryInterval}, nil
+	}
+
 	available, err := r.enforcerAvailable(ctx)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -195,6 +213,24 @@ func (r *Reconciler) deletePolicies(ctx context.Context, iso *v1alpha1.NetworkIs
 		log.FromContext(ctx).Info("Deleted ClusterNetworkPolicy", "policy", policy.Name)
 	}
 	return nil
+}
+
+// missingNamespaces returns the namespaces of the spec that do not exist. A side in a namespace with
+// a typo selects no pods, so the isolation would block nothing while it looked enforced.
+func (r *Reconciler) missingNamespaces(ctx context.Context, iso *v1alpha1.NetworkIsolation) ([]string, error) {
+	var missing []string
+	for _, name := range slices.Compact([]string{iso.Spec.A.Namespace, iso.Spec.B.Namespace}) {
+		var namespace corev1.Namespace
+		err := r.Get(ctx, client.ObjectKey{Name: name}, &namespace)
+		if apierrors.IsNotFound(err) {
+			missing = append(missing, name)
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("getting namespace %s: %w", name, err)
+		}
+	}
+	return missing, nil
 }
 
 // enforcerAvailable reports whether the agent runs its current version on every node. The agent lets
