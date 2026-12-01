@@ -61,6 +61,11 @@ func Load(path string) (Config, error) {
 	if err := cfg.validate(); err != nil {
 		return Config{}, fmt.Errorf("invalid config %s: %w", path, err)
 	}
+	// Hardening the agent would restart it on every node, and it lets all traffic through while it
+	// restarts, so its namespace is protected whatever the config says.
+	if !cfg.IsProtected(cfg.Isolation.Enforcer.Namespace) {
+		cfg.ProtectedNamespaces = append(cfg.ProtectedNamespaces, cfg.Isolation.Enforcer.Namespace)
+	}
 	return cfg, nil
 }
 

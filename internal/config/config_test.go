@@ -136,3 +136,17 @@ func TestIsProtected(t *testing.T) {
 		t.Error("tenant-a should not be protected")
 	}
 }
+
+// Tricky cases: edges that are easy to get wrong. The comment above each test says why.
+
+// The agent enforces every isolation. Hardening it would restart it on every node, and it lets all
+// traffic through while it restarts, so its namespace is protected even when the config leaves it out.
+func TestLoadProtectsTheEnforcerNamespace(t *testing.T) {
+	cfg, err := Load(writeConfig(t, strings.Replace(validConfig, "namespace: kube-system", "namespace: network", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.IsProtected("network") {
+		t.Errorf("protectedNamespaces = %v, want the enforcer's namespace in it", cfg.ProtectedNamespaces)
+	}
+}

@@ -100,8 +100,8 @@ spec:
   A side whose namespace does not exist, as after a typo, selects no pods: the request reports
   `NamespaceNotFound` and looks again every 30 seconds.
 - **Never touched**: a request that names a protected namespace (kube-system, kube-public,
-  kube-node-lease, local-path-storage and the operator's own) is refused before any policy is written.
-  Isolating CoreDNS would take the cluster's DNS down.
+  kube-node-lease, local-path-storage, the operator's own and the agent's) is refused before any policy
+  is written. Isolating CoreDNS would take the cluster's DNS down.
 - **Node ports**: traffic through a NodePort or LoadBalancer Service reaches the pods from the node,
   with the node's address, so no policy that matches pods can block it. The operator cannot close that
   path, so it reports it: the `Exposed` condition lists each such Service that selects isolated pods.
@@ -286,7 +286,7 @@ Helm values (`charts/the-police/values.yaml`):
 | `replicas` | `2` | Operator replicas; one holds the lease and acts |
 | `logLevel` | `info` | `debug` logs one line per decision |
 | `metricsPort`, `healthProbePort` | `8080`, `8081` | `/metrics`, and `/healthz` and `/readyz` |
-| `config.protectedNamespaces` | kube-system, kube-public, kube-node-lease, local-path-storage | Never isolated or hardened; the operator's namespace is always added |
+| `config.protectedNamespaces` | kube-system, kube-public, kube-node-lease, local-path-storage | Never isolated or hardened; the operator's and the agent's namespaces are always added |
 | `config.isolation.priority` | `10` | Priority of the policies in the Admin tier; lower wins |
 | `config.isolation.enforcer` | `kube-system/kube-network-policies` | The agent's DaemonSet, which `Ready` depends on |
 | `config.hardening.defaultRequests` | cpu `100m`, memory `128Mi` | Requests given to containers with none |
