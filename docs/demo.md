@@ -180,7 +180,12 @@ k -n hardening-demo get deploy -L the-police.io/hardened-by   # the label is gon
 
 ### 3.5 What Safe mode protects you from
 
+The undo rolled the pods out again. The operator trusts the user a pod reports only once every pod
+runs the current template, so wait for the rollouts first; before that, the preview says
+`MayNotStart` instead of `WillNotStart`.
+
 ```bash
+for d in nginx nginx-unprivileged agnhost chatter; do k -n hardening-demo rollout status deploy/$d; done
 k apply -f - <<'EOF'
 apiVersion: the-police.io/v1alpha1
 kind: WorkloadHardening
