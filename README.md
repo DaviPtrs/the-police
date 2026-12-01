@@ -314,7 +314,7 @@ A flag wins over its env var.
 | `police_isolation_ready{isolation}` | 1 while the isolation is enforced |
 | `police_isolation_evictions_total{isolation}` | Pods evicted to cut open connections |
 | `police_hardening_changes_total{workload_namespace, field}` | Fields that hardening set |
-| `police_hardening_findings{request, workload_namespace, finding}` | What the last run reported without changing |
+| `police_hardening_findings{request, workload_namespace, finding}` | What the last run reported without changing; empty after a restart until the next run |
 | `police_hardening_rollouts{request, state}` | Rollouts still running or failed after an apply |
 
 Only the leader reconciles, so only it has the `police_` series; `leader_election_master_status` is 1

@@ -97,6 +97,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	default:
 		// One run per generation, like a Job: a restart of the operator must not harden again.
 		logger.V(1).Info("Nothing to do: this generation already ran", "generation", wh.Generation)
+		// A new leader starts with no series, and a failed rollout must still show.
+		recordRollouts(wh.Name, wh.Status.Summary)
 		return ctrl.Result{}, nil
 	}
 	// Errors are logged by controller-runtime; this records the decisions that are not errors.

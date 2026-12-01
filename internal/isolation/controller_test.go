@@ -175,6 +175,10 @@ func TestReconcileDisabledDeletesPolicies(t *testing.T) {
 
 	expectNoPolicies(t, iso)
 	expectReady(t, iso, metav1.ConditionFalse, v1alpha1.ReasonDisabled)
+	// Turned off on purpose: a series at 0 would page whoever alerts on isolations not in place.
+	if isolationReady.DeleteLabelValues(iso.Name) {
+		t.Error("police_isolation_ready still has a series for the disabled isolation")
+	}
 }
 
 // The controller watches its policies, so a policy deleted by hand comes back on the next reconcile.

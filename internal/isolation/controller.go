@@ -73,7 +73,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	result, enforceErr := r.enforce(ctx, &iso)
 	ready := meta.FindStatusCondition(iso.Status.Conditions, v1alpha1.ConditionReady)
-	if ready != nil {
+	if !iso.Spec.Enabled {
+		// Turned off on purpose, so nothing is missing: an alert on 0 would page for it.
+		isolationReady.DeleteLabelValues(iso.Name)
+	} else if ready != nil {
 		enforced := 0.0
 		if ready.Status == metav1.ConditionTrue {
 			enforced = 1

@@ -568,6 +568,13 @@ func TestReconcileTracksRollout(t *testing.T) {
 	if got := metricValue(t, hardeningRollouts.WithLabelValues("rollout", "failed")); got != 1 {
 		t.Errorf("police_hardening_rollouts failed = %v, want 1", got)
 	}
+
+	// A new leader starts with no series, but the alert on a failed rollout must not clear.
+	forgetRequest("rollout")
+	reconcileResult(t, r, wh)
+	if got := metricValue(t, hardeningRollouts.WithLabelValues("rollout", "failed")); got != 1 {
+		t.Errorf("after a restart, police_hardening_rollouts failed = %v, want 1", got)
+	}
 }
 
 // A run that fails half way is retried, and the retry finds nothing left to change on the workloads
