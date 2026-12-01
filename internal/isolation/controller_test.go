@@ -28,6 +28,8 @@ import (
 
 const testPriority = 50
 
+// Basic behaviour: the expected path of each function.
+
 func TestReconcileCreatesPolicies(t *testing.T) {
 	r := newReconciler(t, "creates", 2)
 	iso := createIsolation(t, "creates", tenantSpec())
@@ -42,6 +44,73 @@ func TestReconcileCreatesPolicies(t *testing.T) {
 		t.Errorf("police_isolation_ready = %v, want 1", got)
 	}
 }
+
+func TestReconcileProtectedNamespace(t *testing.T) {
+	r := newReconciler(t, "protected", 2)
+	r.Config.ProtectedNamespaces = []string{"tenant-b"}
+	iso := createIsolation(t, "protected", tenantSpec())
+
+	err := reconcileOnce(t, r, iso)
+
+	if !errors.Is(err, reconcile.TerminalError(nil)) {
+		t.Fatalf("Reconcile() error = %v, want a terminal error", err)
+	}
+	expectNoPolicies(t, iso)
+	expectReady(t, iso, metav1.ConditionFalse, v1alpha1.ReasonProtectedNamespace)
+}
+
+// The CRD schema accepts both of these, so the operator must refuse them before writing any policy.
+func TestReconcileRejectsInvalidSpec(t *testing.T) {
+	identical := tenantSpec()
+	identical.B = identical.A
+
+	badSelector := tenantSpec()
+	badSelector.A.PodSelector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: "tier", Operator: "Bogus"}}
+
+	tests := []struct {
+		name string
+		spec v1alpha1.NetworkIsolationSpec
+	}{
+		{name: "identical-sides", spec: identical},
+		{name: "invalid-selector", spec: badSelector},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newReconciler(t, tt.name, 2)
+			iso := createIsolation(t, tt.name, tt.spec)
+
+			err := reconcileOnce(t, r, iso)
+
+			if !errors.Is(err, reconcile.TerminalError(nil)) {
+				t.Fatalf("Reconcile() error = %v, want a terminal error", err)
+			}
+			expectNoPolicies(t, iso)
+			expectReady(t, iso, metav1.ConditionFalse, v1alpha1.ReasonInvalidSpec)
+		})
+	}
+}
+
+// A deleted isolation stops being reported, or its last value would look like a live one forever.
+func TestReconcileForgetsDeletedIsolation(t *testing.T) {
+	r := newReconciler(t, "forgets", 2)
+	iso := createIsolation(t, "forgets", tenantSpec())
+	if err := reconcileOnce(t, r, iso); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := k8sClient.Delete(t.Context(), iso); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileOnce(t, r, iso); err != nil {
+		t.Fatal(err)
+	}
+
+	if isolationReady.DeleteLabelValues(iso.Name) {
+		t.Error("police_isolation_ready still has a series for the deleted isolation")
+	}
+}
+
+// Tricky cases: edges that are easy to get wrong. The comment above each test says why.
 
 // The agent lets traffic through on a node where it is down, so the isolation must not claim to be
 // enforced. The policies are still applied, so they take effect as soon as the agent is back.
@@ -87,6 +156,7 @@ func TestReconcileEditUpdatesInPlace(t *testing.T) {
 	}
 }
 
+// Turning an isolation off must restore the traffic it blocked: both policies go, and Ready says why.
 func TestReconcileDisabledDeletesPolicies(t *testing.T) {
 	r := newReconciler(t, "disabled", 2)
 	iso := createIsolation(t, "disabled", tenantSpec())
@@ -107,20 +177,6 @@ func TestReconcileDisabledDeletesPolicies(t *testing.T) {
 	expectReady(t, iso, metav1.ConditionFalse, v1alpha1.ReasonDisabled)
 }
 
-func TestReconcileProtectedNamespace(t *testing.T) {
-	r := newReconciler(t, "protected", 2)
-	r.Config.ProtectedNamespaces = []string{"tenant-b"}
-	iso := createIsolation(t, "protected", tenantSpec())
-
-	err := reconcileOnce(t, r, iso)
-
-	if !errors.Is(err, reconcile.TerminalError(nil)) {
-		t.Fatalf("Reconcile() error = %v, want a terminal error", err)
-	}
-	expectNoPolicies(t, iso)
-	expectReady(t, iso, metav1.ConditionFalse, v1alpha1.ReasonProtectedNamespace)
-}
-
 // The controller watches its policies, so a policy deleted by hand comes back on the next reconcile.
 func TestReconcileRestoresDeletedPolicy(t *testing.T) {
 	r := newReconciler(t, "restores", 2)
@@ -138,37 +194,6 @@ func TestReconcileRestoresDeletedPolicy(t *testing.T) {
 	}
 
 	expectPolicies(t, iso)
-}
-
-// The CRD schema accepts both of these, so the operator must refuse them before writing any policy.
-func TestReconcileRejectsInvalidSpec(t *testing.T) {
-	identical := tenantSpec()
-	identical.B = identical.A
-
-	badSelector := tenantSpec()
-	badSelector.A.PodSelector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: "tier", Operator: "Bogus"}}
-
-	tests := []struct {
-		name string
-		spec v1alpha1.NetworkIsolationSpec
-	}{
-		{name: "identical-sides", spec: identical},
-		{name: "invalid-selector", spec: badSelector},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			r := newReconciler(t, tt.name, 2)
-			iso := createIsolation(t, tt.name, tt.spec)
-
-			err := reconcileOnce(t, r, iso)
-
-			if !errors.Is(err, reconcile.TerminalError(nil)) {
-				t.Fatalf("Reconcile() error = %v, want a terminal error", err)
-			}
-			expectNoPolicies(t, iso)
-			expectReady(t, iso, metav1.ConditionFalse, v1alpha1.ReasonInvalidSpec)
-		})
-	}
 }
 
 // The first reconcile of a spec generation evicts the pods that were already running. Their
@@ -211,88 +236,6 @@ func TestReconcileEvictsOncePerGeneration(t *testing.T) {
 	expectReady(t, iso, metav1.ConditionTrue, v1alpha1.ReasonEnforced)
 	if got := metricValue(t, isolationEvictions.WithLabelValues(iso.Name)); got != 2 {
 		t.Errorf("police_isolation_evictions_total = %v, want 2", got)
-	}
-}
-
-// Traffic through a node port reaches a pod from the node, not from the other side's pod, so the
-// isolation cannot cover it. Exposed names each NodePort or LoadBalancer Service that selects
-// isolated pods, and only those.
-func TestReconcileWarnsAboutNodePorts(t *testing.T) {
-	r := newReconciler(t, "nodeports", 2)
-	createNamespace(t, "nodeports")
-	spec := tenantSpec()
-	spec.B.Namespace = "nodeports"
-	iso := createIsolation(t, "nodeports", spec)
-	createRunningPod(t, "nodeports", "dashboard", map[string]string{"app": "dashboard"})
-	exposing := createService(t, "nodeports", "dashboard-nodeport", corev1.ServiceTypeNodePort, "dashboard")
-	balancer := createService(t, "nodeports", "dashboard-lb", corev1.ServiceTypeLoadBalancer, "dashboard")
-	createService(t, "nodeports", "dashboard-internal", corev1.ServiceTypeClusterIP, "dashboard")
-	createService(t, "nodeports", "other-nodeport", corev1.ServiceTypeNodePort, "other")
-	// With no selector, it sends to endpoints set by hand, not to the isolated pods.
-	createService(t, "nodeports", "external-nodeport", corev1.ServiceTypeNodePort, "")
-
-	if err := reconcileOnce(t, r, iso); err != nil {
-		t.Fatal(err)
-	}
-	exposed := exposedCondition(t, iso)
-	want := "the isolated pods are reachable through the node ports of Service nodeports/dashboard-lb (LoadBalancer), " +
-		"Service nodeports/dashboard-nodeport (NodePort); " +
-		"traffic through a node port comes from the node, which the isolation does not cover"
-	if exposed.Status != metav1.ConditionTrue || exposed.Message != want {
-		t.Errorf("Exposed = %s %q, want True %q", exposed.Status, exposed.Message, want)
-	}
-
-	// Without the LoadBalancer, and as a ClusterIP Service, the other opens no node port any more.
-	if err := k8sClient.Delete(t.Context(), balancer); err != nil {
-		t.Fatal(err)
-	}
-	exposing.Spec.Type = corev1.ServiceTypeClusterIP
-	exposing.Spec.Ports[0].NodePort = 0
-	if err := k8sClient.Update(t.Context(), exposing); err != nil {
-		t.Fatal(err)
-	}
-	if err := reconcileOnce(t, r, iso); err != nil {
-		t.Fatal(err)
-	}
-	if exposed := exposedCondition(t, iso); exposed.Status != metav1.ConditionFalse {
-		t.Errorf("Exposed = %s %q, want False", exposed.Status, exposed.Message)
-	}
-
-	// A disabled isolation isolates nothing, so it warns about nothing.
-	base := iso.DeepCopy()
-	iso.Spec.Enabled = false
-	if err := k8sClient.Patch(t.Context(), iso, client.MergeFrom(base)); err != nil {
-		t.Fatal(err)
-	}
-	if err := reconcileOnce(t, r, iso); err != nil {
-		t.Fatal(err)
-	}
-	var disabled v1alpha1.NetworkIsolation
-	if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(iso), &disabled); err != nil {
-		t.Fatal(err)
-	}
-	if exposed := meta.FindStatusCondition(disabled.Status.Conditions, v1alpha1.ConditionExposed); exposed != nil {
-		t.Errorf("Exposed = %+v on a disabled isolation, want none", exposed)
-	}
-}
-
-// A deleted isolation stops being reported, or its last value would look like a live one forever.
-func TestReconcileForgetsDeletedIsolation(t *testing.T) {
-	r := newReconciler(t, "forgets", 2)
-	iso := createIsolation(t, "forgets", tenantSpec())
-	if err := reconcileOnce(t, r, iso); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := k8sClient.Delete(t.Context(), iso); err != nil {
-		t.Fatal(err)
-	}
-	if err := reconcileOnce(t, r, iso); err != nil {
-		t.Fatal(err)
-	}
-
-	if isolationReady.DeleteLabelValues(iso.Name) {
-		t.Error("police_isolation_ready still has a series for the deleted isolation")
 	}
 }
 
@@ -362,6 +305,68 @@ func TestReconcileEvictionHeldByPDB(t *testing.T) {
 		t.Error("the held pod was not evicted once the PodDisruptionBudget was gone")
 	}
 	expectReady(t, iso, metav1.ConditionTrue, v1alpha1.ReasonEnforced)
+}
+
+// Traffic through a node port reaches a pod from the node, not from the other side's pod, so the
+// isolation cannot cover it. Exposed names each NodePort or LoadBalancer Service that selects
+// isolated pods, and only those.
+func TestReconcileWarnsAboutNodePorts(t *testing.T) {
+	r := newReconciler(t, "nodeports", 2)
+	createNamespace(t, "nodeports")
+	spec := tenantSpec()
+	spec.B.Namespace = "nodeports"
+	iso := createIsolation(t, "nodeports", spec)
+	createRunningPod(t, "nodeports", "dashboard", map[string]string{"app": "dashboard"})
+	exposing := createService(t, "nodeports", "dashboard-nodeport", corev1.ServiceTypeNodePort, "dashboard")
+	balancer := createService(t, "nodeports", "dashboard-lb", corev1.ServiceTypeLoadBalancer, "dashboard")
+	createService(t, "nodeports", "dashboard-internal", corev1.ServiceTypeClusterIP, "dashboard")
+	createService(t, "nodeports", "other-nodeport", corev1.ServiceTypeNodePort, "other")
+	// With no selector, it sends to endpoints set by hand, not to the isolated pods.
+	createService(t, "nodeports", "external-nodeport", corev1.ServiceTypeNodePort, "")
+
+	if err := reconcileOnce(t, r, iso); err != nil {
+		t.Fatal(err)
+	}
+	exposed := exposedCondition(t, iso)
+	want := "the isolated pods are reachable through the node ports of Service nodeports/dashboard-lb (LoadBalancer), " +
+		"Service nodeports/dashboard-nodeport (NodePort); " +
+		"traffic through a node port comes from the node, which the isolation does not cover"
+	if exposed.Status != metav1.ConditionTrue || exposed.Message != want {
+		t.Errorf("Exposed = %s %q, want True %q", exposed.Status, exposed.Message, want)
+	}
+
+	// Without the LoadBalancer, and as a ClusterIP Service, the other opens no node port any more.
+	if err := k8sClient.Delete(t.Context(), balancer); err != nil {
+		t.Fatal(err)
+	}
+	exposing.Spec.Type = corev1.ServiceTypeClusterIP
+	exposing.Spec.Ports[0].NodePort = 0
+	if err := k8sClient.Update(t.Context(), exposing); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileOnce(t, r, iso); err != nil {
+		t.Fatal(err)
+	}
+	if exposed := exposedCondition(t, iso); exposed.Status != metav1.ConditionFalse {
+		t.Errorf("Exposed = %s %q, want False", exposed.Status, exposed.Message)
+	}
+
+	// A disabled isolation isolates nothing, so it warns about nothing.
+	base := iso.DeepCopy()
+	iso.Spec.Enabled = false
+	if err := k8sClient.Patch(t.Context(), iso, client.MergeFrom(base)); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileOnce(t, r, iso); err != nil {
+		t.Fatal(err)
+	}
+	var disabled v1alpha1.NetworkIsolation
+	if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(iso), &disabled); err != nil {
+		t.Fatal(err)
+	}
+	if exposed := meta.FindStatusCondition(disabled.Status.Conditions, v1alpha1.ConditionExposed); exposed != nil {
+		t.Errorf("Exposed = %+v on a disabled isolation, want none", exposed)
+	}
 }
 
 // newReconciler returns a Reconciler whose enforcer is a DaemonSet scheduled on two nodes, with the

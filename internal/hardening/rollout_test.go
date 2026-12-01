@@ -29,6 +29,7 @@ func TestRolloutState(t *testing.T) {
 		now  time.Time
 		want rolloutStatus
 	}{
+		// Basic behaviour.
 		{
 			name: "every pod of the deployment runs the new template and is available",
 			obj:  deploymentWith(appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 3, UpdatedReplicas: 3, AvailableReplicas: 3}),
@@ -60,27 +61,6 @@ func TestRolloutState(t *testing.T) {
 			want: rolloutFailed,
 		},
 		{
-			// The condition is left from an earlier rollout: the controller has not seen the change yet.
-			name: "a progress deadline from before the apply",
-			obj:  deploymentWith(appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 3, UpdatedReplicas: 3, Conditions: pastDeadline}),
-			now:  soon,
-			want: rolloutProgressing,
-		},
-		{
-			// The poll after the deadline still sees the rollout that finished just before it.
-			name: "the deployment rolled out by the time the tracking ends",
-			obj:  deploymentWith(appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 3, UpdatedReplicas: 3, AvailableReplicas: 3}),
-			now:  late,
-			want: rolloutRolledOut,
-		},
-		{
-			// A paused deployment never reaches its own progress deadline.
-			name: "the deployment is not rolled out when the tracking ends",
-			obj:  deploymentWith(appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 3}),
-			now:  late,
-			want: rolloutFailed,
-		},
-		{
 			name: "every pod of the statefulset is updated and ready",
 			obj:  statefulSetWith(rollingUpdate(0), appsv1.StatefulSetStatus{ObservedGeneration: 2, ReadyReplicas: 3, UpdatedReplicas: 3}),
 			now:  soon,
@@ -105,20 +85,6 @@ func TestRolloutState(t *testing.T) {
 			want: rolloutProgressing,
 		},
 		{
-			// With a partition of 2, only the pod with ordinal 2 takes the new template.
-			name: "the statefulset updated every pod above its partition",
-			obj:  statefulSetWith(rollingUpdate(2), appsv1.StatefulSetStatus{ObservedGeneration: 2, ReadyReplicas: 3, UpdatedReplicas: 1}),
-			now:  soon,
-			want: rolloutRolledOut,
-		},
-		{
-			// OnDelete pods take the new template only when someone deletes them.
-			name: "the statefulset updates on delete and nobody deleted its pods",
-			obj:  statefulSetWith(onDelete, appsv1.StatefulSetStatus{ObservedGeneration: 2, ReadyReplicas: 3, CurrentRevision: "web-1", UpdateRevision: "web-2"}),
-			now:  late,
-			want: rolloutFailed,
-		},
-		{
 			name: "every pod of the daemonset is updated and available",
 			obj:  daemonSetWith(appsv1.DaemonSetStatus{ObservedGeneration: 2, DesiredNumberScheduled: 2, UpdatedNumberScheduled: 2, NumberAvailable: 2}),
 			now:  soon,
@@ -141,6 +107,43 @@ func TestRolloutState(t *testing.T) {
 			obj:  daemonSetWith(appsv1.DaemonSetStatus{ObservedGeneration: 2, DesiredNumberScheduled: 2, UpdatedNumberScheduled: 2, NumberAvailable: 1}),
 			now:  soon,
 			want: rolloutProgressing,
+		},
+
+		// Tricky cases.
+		{
+			// The condition is left from an earlier rollout: the controller has not seen the change yet.
+			name: "a progress deadline from before the apply",
+			obj:  deploymentWith(appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 3, UpdatedReplicas: 3, Conditions: pastDeadline}),
+			now:  soon,
+			want: rolloutProgressing,
+		},
+		{
+			// The poll after the deadline still sees the rollout that finished just before it.
+			name: "the deployment rolled out by the time the tracking ends",
+			obj:  deploymentWith(appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 3, UpdatedReplicas: 3, AvailableReplicas: 3}),
+			now:  late,
+			want: rolloutRolledOut,
+		},
+		{
+			// A paused deployment never reaches its own progress deadline.
+			name: "the deployment is not rolled out when the tracking ends",
+			obj:  deploymentWith(appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 3}),
+			now:  late,
+			want: rolloutFailed,
+		},
+		{
+			// With a partition of 2, only the pod with ordinal 2 takes the new template.
+			name: "the statefulset updated every pod above its partition",
+			obj:  statefulSetWith(rollingUpdate(2), appsv1.StatefulSetStatus{ObservedGeneration: 2, ReadyReplicas: 3, UpdatedReplicas: 1}),
+			now:  soon,
+			want: rolloutRolledOut,
+		},
+		{
+			// OnDelete pods take the new template only when someone deletes them.
+			name: "the statefulset updates on delete and nobody deleted its pods",
+			obj:  statefulSetWith(onDelete, appsv1.StatefulSetStatus{ObservedGeneration: 2, ReadyReplicas: 3, CurrentRevision: "web-1", UpdateRevision: "web-2"}),
+			now:  late,
+			want: rolloutFailed,
 		},
 	}
 	for _, tt := range tests {

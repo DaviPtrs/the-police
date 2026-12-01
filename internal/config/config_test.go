@@ -33,6 +33,8 @@ func writeConfig(t *testing.T, content string) string {
 	return path
 }
 
+// Basic behaviour: the expected path of each function.
+
 func TestLoad(t *testing.T) {
 	cfg, err := Load(writeConfig(t, validConfig))
 	if err != nil {

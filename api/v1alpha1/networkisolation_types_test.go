@@ -17,6 +17,8 @@ func validSpec() NetworkIsolationSpec {
 	}
 }
 
+// Basic behaviour: the expected path of each function.
+
 func TestEnabledDefaultsToTrue(t *testing.T) {
 	ctx := context.Background()
 	// Unstructured, so the request really omits the field, as a YAML manifest would.
@@ -42,6 +44,18 @@ func TestEnabledDefaultsToTrue(t *testing.T) {
 	}
 }
 
+func TestEmptyNamespaceIsRejected(t *testing.T) {
+	iso := &NetworkIsolation{ObjectMeta: metav1.ObjectMeta{Name: "empty-namespace"}, Spec: validSpec()}
+	iso.Spec.A.Namespace = ""
+
+	err := k8sClient.Create(context.Background(), iso)
+	if err == nil || !strings.Contains(err.Error(), "spec.a.namespace") {
+		t.Errorf("Create() error = %v, want a validation error on spec.a.namespace", err)
+	}
+}
+
+// Tricky cases: edges that are easy to get wrong. The comment above each test says why.
+
 // A false written by the Go client must stay false. With omitempty on the field, the client would
 // drop it and the API server default would turn the isolation back on.
 func TestEnabledFalseIsKept(t *testing.T) {
@@ -58,15 +72,5 @@ func TestEnabledFalseIsKept(t *testing.T) {
 	}
 	if got.Spec.Enabled {
 		t.Error("spec.enabled=false was stored as true")
-	}
-}
-
-func TestEmptyNamespaceIsRejected(t *testing.T) {
-	iso := &NetworkIsolation{ObjectMeta: metav1.ObjectMeta{Name: "empty-namespace"}, Spec: validSpec()}
-	iso.Spec.A.Namespace = ""
-
-	err := k8sClient.Create(context.Background(), iso)
-	if err == nil || !strings.Contains(err.Error(), "spec.a.namespace") {
-		t.Errorf("Create() error = %v, want a validation error on spec.a.namespace", err)
 	}
 }

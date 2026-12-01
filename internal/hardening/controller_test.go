@@ -23,6 +23,8 @@ import (
 	"github.com/DaviPtrs/the-police/internal/config"
 )
 
+// Basic behaviour: the expected path of each function.
+
 // A preview reports what it would change and leaves the workload exactly as it was.
 func TestReconcileDryRunChangesNothing(t *testing.T) {
 	r := newReconciler()
@@ -90,58 +92,6 @@ func TestReconcileApplySetsFieldsWithOwner(t *testing.T) {
 	expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRollingOut)
 }
 
-// Server-side apply removes the fields an owner leaves out of its apply, so the second run must
-// send the first run's fields again, or it would undo them and roll the pods out twice. Its new
-// fields must also keep the container order: server-side apply reorders a list to match the
-// request, and here the operator owned nothing on the first container before the second run.
-func TestReconcileSecondRunKeepsPreviousFields(t *testing.T) {
-	r := newReconciler()
-	createNamespace(t, "second")
-	createNamespace(t, "second-extra")
-	app := corev1.Container{
-		Name:  "app",
-		Image: "app",
-		SecurityContext: &corev1.SecurityContext{
-			SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
-			AllowPrivilegeEscalation: ptr.To(false),
-		},
-		Resources: corev1.ResourceRequirements{Requests: defaults},
-	}
-	deployment := newDeployment("second", "web", app, corev1.Container{Name: "sidecar", Image: "sidecar"})
-	create(t, deployment)
-	wh := createHardening(t, "second", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"second"}, DryRun: ptr.To(false)})
-
-	// No pod reports its user yet, so the first run only fills the sidecar's seccomp profile,
-	// privilege escalation and requests. The app container already has them.
-	if err := reconcileOnce(t, r, wh); err != nil {
-		t.Fatal(err)
-	}
-
-	// Now both containers run as UID 1000, and a new generation asks for another run.
-	createPod(t, deployment, runningAs("app", 1000), runningAs("sidecar", 1000))
-	base := wh.DeepCopy()
-	wh.Spec.Namespaces = append(wh.Spec.Namespaces, "second-extra")
-	if err := k8sClient.Patch(t.Context(), wh, client.MergeFrom(base)); err != nil {
-		t.Fatal(err)
-	}
-	if err := reconcileOnce(t, r, wh); err != nil {
-		t.Fatal(err)
-	}
-
-	got := getDeployment(t, deployment).Spec.Template.Spec.Containers
-	if names := []string{got[0].Name, got[1].Name}; !slices.Equal(names, []string{"app", "sidecar"}) {
-		t.Errorf("containers are in order %v, want [app sidecar]", names)
-	}
-	for _, c := range got {
-		if diff := cmp.Diff(hardenedAs(1000), c.SecurityContext); diff != "" {
-			t.Errorf("%s securityContext mismatch (-want +got):\n%s", c.Name, diff)
-		}
-	}
-	if diff := cmp.Diff(defaults, got[1].Resources.Requests); diff != "" {
-		t.Errorf("sidecar lost its requests (-want +got):\n%s", diff)
-	}
-}
-
 // Skipped workloads are reported with their reason and left untouched.
 func TestReconcileSkipsProtectedOptOutGitOps(t *testing.T) {
 	r := newReconciler()
@@ -183,31 +133,6 @@ func TestReconcileSkipsProtectedOptOutGitOps(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, skipped); diff != "" {
 		t.Errorf("skip reasons by workload mismatch (-want +got):\n%s", diff)
-	}
-}
-
-// RestrictedOverwrite must remove every added capability that the restricted standard forbids.
-// The typed apply configurations leave an empty list out, and an apply without the list would keep
-// what the manifest added.
-func TestReconcileOverwriteRemovesAddedCapabilities(t *testing.T) {
-	r := newReconciler()
-	createNamespace(t, "overwrite")
-	security := &corev1.SecurityContext{Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}}}
-	deployment := newDeployment("overwrite", "web", corev1.Container{Name: "app", Image: "app", SecurityContext: security})
-	create(t, deployment)
-	wh := createHardening(t, "overwrite", v1alpha1.WorkloadHardeningSpec{
-		Namespaces: []string{"overwrite"},
-		Mode:       v1alpha1.ModeRestrictedOverwrite,
-		DryRun:     ptr.To(false),
-	})
-
-	if err := reconcileOnce(t, r, wh); err != nil {
-		t.Fatal(err)
-	}
-
-	got := getDeployment(t, deployment).Spec.Template.Spec.Containers[0].SecurityContext.Capabilities
-	if diff := cmp.Diff(&corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}, got); diff != "" {
-		t.Errorf("capabilities mismatch (-want +got):\n%s", diff)
 	}
 }
 
@@ -295,127 +220,6 @@ func TestReconcileUndoRemovesWhatItSet(t *testing.T) {
 	// Each run counts the findings from zero, and an undo reports none.
 	if left := hardeningFindings.DeletePartialMatch(prometheus.Labels{"request": "undo"}); left != 0 {
 		t.Errorf("police_hardening_findings has %d series left from the run before the undo", left)
-	}
-}
-
-// An undo puts back the values RestrictedOverwrite replaced. Setting privileged back while the
-// operator's allowPrivilegeEscalation=false is still there would be rejected, so it is one apply.
-func TestReconcileUndoRestoresOverwrittenValues(t *testing.T) {
-	r := newReconciler()
-	createNamespace(t, "undo-overwrite")
-	security := &corev1.SecurityContext{
-		Privileged:   ptr.To(true),
-		Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}},
-	}
-	deployment := newDeployment("undo-overwrite", "web", corev1.Container{Name: "app", Image: "app", SecurityContext: security})
-	// Replaced through the container, so the undo must remove the container's value, not copy this one.
-	deployment.Spec.Template.Spec.SecurityContext = &corev1.PodSecurityContext{RunAsNonRoot: ptr.To(false)}
-	create(t, deployment)
-	before := getDeployment(t, deployment)
-	wh := createHardening(t, "undo-overwrite", v1alpha1.WorkloadHardeningSpec{
-		Namespaces: []string{"undo-overwrite"},
-		Mode:       v1alpha1.ModeRestrictedOverwrite,
-		DryRun:     ptr.To(false),
-	})
-	if err := reconcileOnce(t, r, wh); err != nil {
-		t.Fatal(err)
-	}
-	if got := getDeployment(t, deployment).Spec.Template.Spec.Containers[0].SecurityContext; ptr.Deref(got.Privileged, true) {
-		t.Fatalf("securityContext after the overwrite = %+v, want privileged false", got)
-	}
-
-	setSpec(t, wh, func(spec *v1alpha1.WorkloadHardeningSpec) { spec.Undo = true })
-	if err := reconcileOnce(t, r, wh); err != nil {
-		t.Fatal(err)
-	}
-
-	expectReady(t, wh, metav1.ConditionTrue, v1alpha1.ReasonReverted)
-	if diff := cmp.Diff(before.Spec.Template, getDeployment(t, deployment).Spec.Template); diff != "" {
-		t.Errorf("pod template after the undo mismatch (-before +after):\n%s", diff)
-	}
-}
-
-// The plan is made from the workload as it was read. If the workload changes before the apply, for
-// example to an image that runs as root, the apply is refused and reported, never forced through.
-func TestHardenReportsWorkloadChangedSinceRead(t *testing.T) {
-	r := newReconciler()
-	createNamespace(t, "changed")
-	deployment := newDeployment("changed", "web", corev1.Container{Name: "app", Image: "app"})
-	create(t, deployment)
-	read := deployment.DeepCopy()
-	deployment.Spec.Template.Spec.Containers[0].Image = "app:v2"
-	if err := k8sClient.Update(t.Context(), deployment); err != nil {
-		t.Fatal(err)
-	}
-
-	wh := &v1alpha1.WorkloadHardening{ObjectMeta: metav1.ObjectMeta{Name: "changed"}, Spec: v1alpha1.WorkloadHardeningSpec{Mode: v1alpha1.ModeSafe, DryRun: ptr.To(false)}}
-	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "changed"}}
-	w := workload{Object: read, kind: "Deployment", selector: read.Spec.Selector, spec: read.Spec.Template.Spec}
-	result, err := r.harden(t.Context(), wh, namespace, w)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	conflict := slices.ContainsFunc(result.Findings, func(f string) bool { return strings.HasPrefix(f, "Conflict: ") })
-	if len(result.Changes) != 0 || !conflict {
-		t.Errorf("result = %+v, want no changes and a Conflict finding", result)
-	}
-	if got := metricValue(t, hardeningFindings.WithLabelValues("changed", "changed", "Conflict")); got != 1 {
-		t.Errorf("police_hardening_findings for Conflict = %v, want 1", got)
-	}
-}
-
-// After an apply, the status follows each changed workload until its pods run the new template. A
-// failed rollout shows at once, while the others are still followed.
-func TestReconcileTracksRollout(t *testing.T) {
-	r := newReconciler()
-	createNamespace(t, "rollout")
-	healthy := newDeployment("rollout", "healthy", corev1.Container{Name: "app", Image: "app"})
-	broken := newDeployment("rollout", "broken", corev1.Container{Name: "app", Image: "app"})
-	deleted := newDeployment("rollout", "deleted", corev1.Container{Name: "app", Image: "app"})
-	// Never rolls out, but the request does not change it, so its rollout is not this request's.
-	untouched := newDeployment("rollout", "untouched", corev1.Container{Name: "app", Image: "app"})
-	untouched.Labels = map[string]string{optOutLabel: "true"}
-	for _, d := range []*appsv1.Deployment{healthy, broken, deleted, untouched} {
-		create(t, d)
-	}
-	wh := createHardening(t, "rollout", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"rollout"}, DryRun: ptr.To(false)})
-
-	if got := reconcileResult(t, r, wh); got.RequeueAfter != rolloutPollInterval {
-		t.Errorf("after the apply, RequeueAfter = %v, want %v", got.RequeueAfter, rolloutPollInterval)
-	}
-	expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRollingOut)
-
-	// One rollout passes its progress deadline, one has not started yet, and one workload is gone.
-	writeDeploymentStatus(t, broken, appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{
-		{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"},
-	}})
-	if err := k8sClient.Delete(t.Context(), deleted); err != nil {
-		t.Fatal(err)
-	}
-	if got := reconcileResult(t, r, wh); got.RequeueAfter != rolloutPollInterval {
-		t.Errorf("while one rollout runs, RequeueAfter = %v, want %v", got.RequeueAfter, rolloutPollInterval)
-	}
-	status := expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRolloutFailed)
-	if status.Summary.RollingOut != 1 || status.Summary.RolloutFailed != 1 {
-		t.Errorf("summary = %+v, want 1 rolling out and 1 failed", status.Summary)
-	}
-
-	// The last rollout finishes, so the tracking ends.
-	writeDeploymentStatus(t, healthy, appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1})
-	if got := reconcileResult(t, r, wh); got.RequeueAfter != 0 {
-		t.Errorf("once every rollout ended, RequeueAfter = %v, want 0", got.RequeueAfter)
-	}
-	status = expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRolloutFailed)
-	if status.Summary.RollingOut != 0 || status.Summary.RolloutFailed != 1 {
-		t.Errorf("summary = %+v, want 0 rolling out and 1 failed", status.Summary)
-	}
-	ready := meta.FindStatusCondition(status.Conditions, v1alpha1.ConditionReady)
-	if wantMessage := "not rolled out: Deployment rollout/broken; still rolling out: 0"; ready.Message != wantMessage {
-		t.Errorf("Ready message = %q, want %q", ready.Message, wantMessage)
-	}
-	if got := metricValue(t, hardeningRollouts.WithLabelValues("rollout", "failed")); got != 1 {
-		t.Errorf("police_hardening_rollouts failed = %v, want 1", got)
 	}
 }
 
@@ -540,6 +344,206 @@ func TestSetRolloutReadyNamesTheFirstFailures(t *testing.T) {
 	ready := meta.FindStatusCondition(wh.Status.Conditions, v1alpha1.ConditionReady)
 	if want := "Deployment shop/web-09, and 2 more; still rolling out: 0"; !strings.HasSuffix(ready.Message, want) {
 		t.Errorf("Ready message = %q, want it to end with %q", ready.Message, want)
+	}
+}
+
+// Tricky cases: edges that are easy to get wrong. The comment above each test says why.
+
+// Server-side apply removes the fields an owner leaves out of its apply, so the second run must
+// send the first run's fields again, or it would undo them and roll the pods out twice. Its new
+// fields must also keep the container order: server-side apply reorders a list to match the
+// request, and here the operator owned nothing on the first container before the second run.
+func TestReconcileSecondRunKeepsPreviousFields(t *testing.T) {
+	r := newReconciler()
+	createNamespace(t, "second")
+	createNamespace(t, "second-extra")
+	app := corev1.Container{
+		Name:  "app",
+		Image: "app",
+		SecurityContext: &corev1.SecurityContext{
+			SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+			AllowPrivilegeEscalation: ptr.To(false),
+		},
+		Resources: corev1.ResourceRequirements{Requests: defaults},
+	}
+	deployment := newDeployment("second", "web", app, corev1.Container{Name: "sidecar", Image: "sidecar"})
+	create(t, deployment)
+	wh := createHardening(t, "second", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"second"}, DryRun: ptr.To(false)})
+
+	// No pod reports its user yet, so the first run only fills the sidecar's seccomp profile,
+	// privilege escalation and requests. The app container already has them.
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+
+	// Now both containers run as UID 1000, and a new generation asks for another run.
+	createPod(t, deployment, runningAs("app", 1000), runningAs("sidecar", 1000))
+	base := wh.DeepCopy()
+	wh.Spec.Namespaces = append(wh.Spec.Namespaces, "second-extra")
+	if err := k8sClient.Patch(t.Context(), wh, client.MergeFrom(base)); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+
+	got := getDeployment(t, deployment).Spec.Template.Spec.Containers
+	if names := []string{got[0].Name, got[1].Name}; !slices.Equal(names, []string{"app", "sidecar"}) {
+		t.Errorf("containers are in order %v, want [app sidecar]", names)
+	}
+	for _, c := range got {
+		if diff := cmp.Diff(hardenedAs(1000), c.SecurityContext); diff != "" {
+			t.Errorf("%s securityContext mismatch (-want +got):\n%s", c.Name, diff)
+		}
+	}
+	if diff := cmp.Diff(defaults, got[1].Resources.Requests); diff != "" {
+		t.Errorf("sidecar lost its requests (-want +got):\n%s", diff)
+	}
+}
+
+// RestrictedOverwrite must remove every added capability that the restricted standard forbids.
+// The typed apply configurations leave an empty list out, and an apply without the list would keep
+// what the manifest added.
+func TestReconcileOverwriteRemovesAddedCapabilities(t *testing.T) {
+	r := newReconciler()
+	createNamespace(t, "overwrite")
+	security := &corev1.SecurityContext{Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}}}
+	deployment := newDeployment("overwrite", "web", corev1.Container{Name: "app", Image: "app", SecurityContext: security})
+	create(t, deployment)
+	wh := createHardening(t, "overwrite", v1alpha1.WorkloadHardeningSpec{
+		Namespaces: []string{"overwrite"},
+		Mode:       v1alpha1.ModeRestrictedOverwrite,
+		DryRun:     ptr.To(false),
+	})
+
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+
+	got := getDeployment(t, deployment).Spec.Template.Spec.Containers[0].SecurityContext.Capabilities
+	if diff := cmp.Diff(&corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}, got); diff != "" {
+		t.Errorf("capabilities mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// An undo puts back the values RestrictedOverwrite replaced. Setting privileged back while the
+// operator's allowPrivilegeEscalation=false is still there would be rejected, so it is one apply.
+func TestReconcileUndoRestoresOverwrittenValues(t *testing.T) {
+	r := newReconciler()
+	createNamespace(t, "undo-overwrite")
+	security := &corev1.SecurityContext{
+		Privileged:   ptr.To(true),
+		Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}},
+	}
+	deployment := newDeployment("undo-overwrite", "web", corev1.Container{Name: "app", Image: "app", SecurityContext: security})
+	// Replaced through the container, so the undo must remove the container's value, not copy this one.
+	deployment.Spec.Template.Spec.SecurityContext = &corev1.PodSecurityContext{RunAsNonRoot: ptr.To(false)}
+	create(t, deployment)
+	before := getDeployment(t, deployment)
+	wh := createHardening(t, "undo-overwrite", v1alpha1.WorkloadHardeningSpec{
+		Namespaces: []string{"undo-overwrite"},
+		Mode:       v1alpha1.ModeRestrictedOverwrite,
+		DryRun:     ptr.To(false),
+	})
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+	if got := getDeployment(t, deployment).Spec.Template.Spec.Containers[0].SecurityContext; ptr.Deref(got.Privileged, true) {
+		t.Fatalf("securityContext after the overwrite = %+v, want privileged false", got)
+	}
+
+	setSpec(t, wh, func(spec *v1alpha1.WorkloadHardeningSpec) { spec.Undo = true })
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+
+	expectReady(t, wh, metav1.ConditionTrue, v1alpha1.ReasonReverted)
+	if diff := cmp.Diff(before.Spec.Template, getDeployment(t, deployment).Spec.Template); diff != "" {
+		t.Errorf("pod template after the undo mismatch (-before +after):\n%s", diff)
+	}
+}
+
+// The plan is made from the workload as it was read. If the workload changes before the apply, for
+// example to an image that runs as root, the apply is refused and reported, never forced through.
+func TestHardenReportsWorkloadChangedSinceRead(t *testing.T) {
+	r := newReconciler()
+	createNamespace(t, "changed")
+	deployment := newDeployment("changed", "web", corev1.Container{Name: "app", Image: "app"})
+	create(t, deployment)
+	read := deployment.DeepCopy()
+	deployment.Spec.Template.Spec.Containers[0].Image = "app:v2"
+	if err := k8sClient.Update(t.Context(), deployment); err != nil {
+		t.Fatal(err)
+	}
+
+	wh := &v1alpha1.WorkloadHardening{ObjectMeta: metav1.ObjectMeta{Name: "changed"}, Spec: v1alpha1.WorkloadHardeningSpec{Mode: v1alpha1.ModeSafe, DryRun: ptr.To(false)}}
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "changed"}}
+	w := workload{Object: read, kind: "Deployment", selector: read.Spec.Selector, spec: read.Spec.Template.Spec}
+	result, err := r.harden(t.Context(), wh, namespace, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	conflict := slices.ContainsFunc(result.Findings, func(f string) bool { return strings.HasPrefix(f, "Conflict: ") })
+	if len(result.Changes) != 0 || !conflict {
+		t.Errorf("result = %+v, want no changes and a Conflict finding", result)
+	}
+	if got := metricValue(t, hardeningFindings.WithLabelValues("changed", "changed", "Conflict")); got != 1 {
+		t.Errorf("police_hardening_findings for Conflict = %v, want 1", got)
+	}
+}
+
+// After an apply, the status follows each changed workload until its pods run the new template. A
+// failed rollout shows at once, while the others are still followed.
+func TestReconcileTracksRollout(t *testing.T) {
+	r := newReconciler()
+	createNamespace(t, "rollout")
+	healthy := newDeployment("rollout", "healthy", corev1.Container{Name: "app", Image: "app"})
+	broken := newDeployment("rollout", "broken", corev1.Container{Name: "app", Image: "app"})
+	deleted := newDeployment("rollout", "deleted", corev1.Container{Name: "app", Image: "app"})
+	// Never rolls out, but the request does not change it, so its rollout is not this request's.
+	untouched := newDeployment("rollout", "untouched", corev1.Container{Name: "app", Image: "app"})
+	untouched.Labels = map[string]string{optOutLabel: "true"}
+	for _, d := range []*appsv1.Deployment{healthy, broken, deleted, untouched} {
+		create(t, d)
+	}
+	wh := createHardening(t, "rollout", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"rollout"}, DryRun: ptr.To(false)})
+
+	if got := reconcileResult(t, r, wh); got.RequeueAfter != rolloutPollInterval {
+		t.Errorf("after the apply, RequeueAfter = %v, want %v", got.RequeueAfter, rolloutPollInterval)
+	}
+	expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRollingOut)
+
+	// One rollout passes its progress deadline, one has not started yet, and one workload is gone.
+	writeDeploymentStatus(t, broken, appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{
+		{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"},
+	}})
+	if err := k8sClient.Delete(t.Context(), deleted); err != nil {
+		t.Fatal(err)
+	}
+	if got := reconcileResult(t, r, wh); got.RequeueAfter != rolloutPollInterval {
+		t.Errorf("while one rollout runs, RequeueAfter = %v, want %v", got.RequeueAfter, rolloutPollInterval)
+	}
+	status := expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRolloutFailed)
+	if status.Summary.RollingOut != 1 || status.Summary.RolloutFailed != 1 {
+		t.Errorf("summary = %+v, want 1 rolling out and 1 failed", status.Summary)
+	}
+
+	// The last rollout finishes, so the tracking ends.
+	writeDeploymentStatus(t, healthy, appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1})
+	if got := reconcileResult(t, r, wh); got.RequeueAfter != 0 {
+		t.Errorf("once every rollout ended, RequeueAfter = %v, want 0", got.RequeueAfter)
+	}
+	status = expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRolloutFailed)
+	if status.Summary.RollingOut != 0 || status.Summary.RolloutFailed != 1 {
+		t.Errorf("summary = %+v, want 0 rolling out and 1 failed", status.Summary)
+	}
+	ready := meta.FindStatusCondition(status.Conditions, v1alpha1.ConditionReady)
+	if wantMessage := "not rolled out: Deployment rollout/broken; still rolling out: 0"; ready.Message != wantMessage {
+		t.Errorf("Ready message = %q, want %q", ready.Message, wantMessage)
+	}
+	if got := metricValue(t, hardeningRollouts.WithLabelValues("rollout", "failed")); got != 1 {
+		t.Errorf("police_hardening_rollouts failed = %v, want 1", got)
 	}
 }
 

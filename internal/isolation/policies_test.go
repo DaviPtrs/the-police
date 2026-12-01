@@ -14,6 +14,8 @@ func labels(key, value string) metav1.LabelSelector {
 	return metav1.LabelSelector{MatchLabels: map[string]string{key: value}}
 }
 
+// Basic behaviour: the expected path of each function.
+
 func TestDesiredPolicies(t *testing.T) {
 	iso := &v1alpha1.NetworkIsolation{
 		ObjectMeta: metav1.ObjectMeta{Name: "incident-42", UID: "uid-42"},
@@ -133,6 +135,10 @@ func TestPodsOf(t *testing.T) {
 	}
 }
 
+// Tricky cases: edges that are easy to get wrong. The comment above each test says why.
+
+// The policy gets its own copy of the selector. Sharing the request's maps would let a change to
+// the policy, such as the mutate function of CreateOrUpdate, change the cached request too.
 func TestPodsOfDoesNotShareTheRequestSelector(t *testing.T) {
 	workload := v1alpha1.WorkloadSelector{Namespace: "tenant-a", PodSelector: labels("app", "gateway")}
 

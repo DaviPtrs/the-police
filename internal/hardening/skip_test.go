@@ -22,6 +22,28 @@ func TestSkipReason(t *testing.T) {
 		annotations     map[string]string
 		want            string
 	}{
+		// Basic behaviour.
+		{
+			name:            "the namespace opts out",
+			namespace:       "shop",
+			namespaceLabels: optOut,
+			annotations:     argoCD,
+			want:            "namespace opted out with the-police.io/skip-hardening",
+		},
+		{
+			name:        "Argo CD manages the workload",
+			namespace:   "shop",
+			annotations: argoCD,
+			want:        "managed by Argo CD, change it in Git",
+		},
+		{
+			name:      "Flux manages the workload",
+			namespace: "shop",
+			labels:    map[string]string{fluxLabel: "apps"},
+			want:      "managed by Flux, change it in Git",
+		},
+
+		// Tricky cases.
 		{
 			name:            "a protected namespace wins over every other reason",
 			namespace:       "kube-system",
@@ -29,13 +51,6 @@ func TestSkipReason(t *testing.T) {
 			labels:          optOut,
 			annotations:     argoCD,
 			want:            "protected namespace",
-		},
-		{
-			name:            "the namespace opts out",
-			namespace:       "shop",
-			namespaceLabels: optOut,
-			annotations:     argoCD,
-			want:            "namespace opted out with the-police.io/skip-hardening",
 		},
 		{
 			name:        "the workload opts out, which wins over GitOps",
@@ -50,18 +65,6 @@ func TestSkipReason(t *testing.T) {
 			namespaceLabels: map[string]string{optOutLabel: "false"},
 			labels:          map[string]string{optOutLabel: "false"},
 			want:            "",
-		},
-		{
-			name:        "Argo CD manages the workload",
-			namespace:   "shop",
-			annotations: argoCD,
-			want:        "managed by Argo CD, change it in Git",
-		},
-		{
-			name:      "Flux manages the workload",
-			namespace: "shop",
-			labels:    map[string]string{fluxLabel: "apps"},
-			want:      "managed by Flux, change it in Git",
 		},
 		{
 			// Argo CD's older label tracking uses this label too, but so does every Helm chart, so it

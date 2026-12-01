@@ -17,93 +17,7 @@ var defaults = corev1.ResourceList{
 	corev1.ResourceMemory: resource.MustParse("128Mi"),
 }
 
-func TestObservedIdentities(t *testing.T) {
-	tests := []struct {
-		name string
-		pods []corev1.Pod
-		want map[string]Identity
-	}{
-		{
-			name: "every pod reports the same user",
-			pods: []corev1.Pod{podReporting(runningAs("app", 1000)), podReporting(runningAs("app", 1000))},
-			want: map[string]Identity{"app": {UID: 1000, GID: 1000}},
-		},
-		{
-			name: "pods disagree, as in the middle of a rollout",
-			pods: []corev1.Pod{podReporting(runningAs("app", 1000)), podReporting(runningAs("app", 0))},
-			want: nil,
-		},
-		{
-			name: "a pod does not report the user",
-			pods: []corev1.Pod{podReporting(runningAs("app", 1000)), podReporting(corev1.ContainerStatus{Name: "app"})},
-			want: nil,
-		},
-		{
-			name: "init containers count",
-			pods: []corev1.Pod{{Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{runningAs("init", 1000)}}}},
-			want: map[string]Identity{"init": {UID: 1000, GID: 1000}},
-		},
-		{
-			name: "no pods",
-			pods: nil,
-			want: nil,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := observedIdentities(tt.pods)
-			if diff := cmp.Diff(tt.want, got, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("observedIdentities() mismatch (-want +got):\n%s", diff)
-			}
-		})
-	}
-}
-
-func TestPlanRequests(t *testing.T) {
-	tests := []struct {
-		name         string
-		resources    corev1.ResourceRequirements
-		wantChanges  []string
-		wantFindings []string
-	}{
-		{
-			name:         "missing requests get the defaults, and missing limits are reported",
-			resources:    corev1.ResourceRequirements{},
-			wantChanges:  []string{"app: resources.requests.cpu = 100m", "app: resources.requests.memory = 128Mi"},
-			wantFindings: []string{"NoCPULimit", "NoMemoryLimit"},
-		},
-		{
-			// The tricky case. The API server copies a limit into a missing request, so a default
-			// could end up above the limit, which is rejected, or turn a Guaranteed pod Burstable.
-			name: "a limit without a request is left alone",
-			resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
-				corev1.ResourceCPU:    resource.MustParse("50m"),
-				corev1.ResourceMemory: resource.MustParse("64Mi"),
-			}},
-			wantChanges:  nil,
-			wantFindings: nil,
-		},
-		{
-			name:         "a request that is set is kept",
-			resources:    corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m")}},
-			wantChanges:  []string{"app: resources.requests.memory = 128Mi"},
-			wantFindings: []string{"NoCPULimit", "NoMemoryLimit"},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			p := &containerPlanner{name: "app"}
-			p.planRequests(tt.resources, defaults)
-
-			if diff := cmp.Diff(tt.wantChanges, asStrings(p.changes), cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("changes mismatch (-want +got):\n%s", diff)
-			}
-			if diff := cmp.Diff(tt.wantFindings, findingCodes(p.findings), cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("findings mismatch (-want +got):\n%s", diff)
-			}
-		})
-	}
-}
+// Basic behaviour: the expected path of each function.
 
 func TestPlanSecurityContext(t *testing.T) {
 	nonRoot := map[string]Identity{"app": {UID: 1000, GID: 3000}}
@@ -130,6 +44,7 @@ func TestPlanSecurityContext(t *testing.T) {
 		wantChanges  []string
 		wantFindings []string
 	}{
+		// Basic behaviour.
 		{
 			name:       "safe mode, the pods run as non-root: everything is set",
 			mode:       v1alpha1.ModeSafe,
@@ -214,6 +129,8 @@ func TestPlanSecurityContext(t *testing.T) {
 				"app: securityContext.capabilities.add = [NET_BIND_SERVICE] (was [NET_ADMIN NET_BIND_SERVICE])",
 			},
 		},
+
+		// Tricky cases.
 		{
 			name:       "runAsUser 0 is only reported, even by restricted overwrite",
 			mode:       v1alpha1.ModeRestrictedOverwrite,
@@ -311,6 +228,101 @@ func TestPlanPodSpec(t *testing.T) {
 	}
 	if diff := cmp.Diff([]string{"HostNetwork", "HostPath"}, findingCodes(plan.Findings)); diff != "" {
 		t.Errorf("pod findings mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// Tricky cases: edges that are easy to get wrong. The comment above each test says why.
+
+// Requests are filled only where the API server would not fill them. A container with a limit and
+// no request gets the limit as its request, so a default there could exceed the limit or change the
+// pod's QoS class.
+func TestPlanRequests(t *testing.T) {
+	tests := []struct {
+		name         string
+		resources    corev1.ResourceRequirements
+		wantChanges  []string
+		wantFindings []string
+	}{
+		{
+			name:         "missing requests get the defaults, and missing limits are reported",
+			resources:    corev1.ResourceRequirements{},
+			wantChanges:  []string{"app: resources.requests.cpu = 100m", "app: resources.requests.memory = 128Mi"},
+			wantFindings: []string{"NoCPULimit", "NoMemoryLimit"},
+		},
+		{
+			// The tricky case. The API server copies a limit into a missing request, so a default
+			// could end up above the limit, which is rejected, or turn a Guaranteed pod Burstable.
+			name: "a limit without a request is left alone",
+			resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("50m"),
+				corev1.ResourceMemory: resource.MustParse("64Mi"),
+			}},
+			wantChanges:  nil,
+			wantFindings: nil,
+		},
+		{
+			name:         "a request that is set is kept",
+			resources:    corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m")}},
+			wantChanges:  []string{"app: resources.requests.memory = 128Mi"},
+			wantFindings: []string{"NoCPULimit", "NoMemoryLimit"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &containerPlanner{name: "app"}
+			p.planRequests(tt.resources, defaults)
+
+			if diff := cmp.Diff(tt.wantChanges, asStrings(p.changes), cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("changes mismatch (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tt.wantFindings, findingCodes(p.findings), cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("findings mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// The evidence behind Safe mode: a container counts as non-root only when every pod reports the same
+// user for it. Pods that disagree, as in the middle of a rollout to another image, give none.
+func TestObservedIdentities(t *testing.T) {
+	tests := []struct {
+		name string
+		pods []corev1.Pod
+		want map[string]Identity
+	}{
+		{
+			name: "every pod reports the same user",
+			pods: []corev1.Pod{podReporting(runningAs("app", 1000)), podReporting(runningAs("app", 1000))},
+			want: map[string]Identity{"app": {UID: 1000, GID: 1000}},
+		},
+		{
+			name: "pods disagree, as in the middle of a rollout",
+			pods: []corev1.Pod{podReporting(runningAs("app", 1000)), podReporting(runningAs("app", 0))},
+			want: nil,
+		},
+		{
+			name: "a pod does not report the user",
+			pods: []corev1.Pod{podReporting(runningAs("app", 1000)), podReporting(corev1.ContainerStatus{Name: "app"})},
+			want: nil,
+		},
+		{
+			name: "init containers count",
+			pods: []corev1.Pod{{Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{runningAs("init", 1000)}}}},
+			want: map[string]Identity{"init": {UID: 1000, GID: 1000}},
+		},
+		{
+			name: "no pods",
+			pods: nil,
+			want: nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := observedIdentities(tt.pods)
+			if diff := cmp.Diff(tt.want, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("observedIdentities() mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

@@ -2,6 +2,8 @@ package main
 
 import "testing"
 
+// Basic behaviour: the expected path of each function.
+
 func TestListenAddress(t *testing.T) {
 	tests := []struct {
 		port    string

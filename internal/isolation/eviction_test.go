@@ -21,18 +21,22 @@ func TestPodsToEvict(t *testing.T) {
 		pod  corev1.Pod
 		want string
 	}{
+		// Basic behaviour.
 		{name: "replicaset pod", pod: testPod(corev1.PodRunning, before, "apps/v1", "ReplicaSet"), want: "evict"},
 		{name: "statefulset pod", pod: testPod(corev1.PodRunning, before, "apps/v1", "StatefulSet"), want: "evict"},
 		{name: "daemonset pod", pod: testPod(corev1.PodRunning, before, "apps/v1", "DaemonSet"), want: "evict"},
 		{name: "job pod", pod: testPod(corev1.PodRunning, before, "batch/v1", "Job"), want: "evict"},
-		// Creation timestamps have one-second precision, so a pod from the cutoff's second may predate it.
-		{name: "created in the cutoff second", pod: testPod(corev1.PodRunning, cutoff, "apps/v1", "ReplicaSet"), want: "evict"},
-		{name: "replacement created after the cutoff", pod: testPod(corev1.PodRunning, cutoff.Add(time.Second), "apps/v1", "ReplicaSet"), want: "ignore"},
 		{name: "pending pod", pod: testPod(corev1.PodPending, before, "apps/v1", "ReplicaSet"), want: "ignore"},
 		{name: "completed job pod", pod: testPod(corev1.PodSucceeded, before, "batch/v1", "Job"), want: "ignore"},
-		{name: "terminating pod", pod: terminating, want: "ignore"},
 		{name: "pod without a controller", pod: testPod(corev1.PodRunning, before, "", ""), want: "skip"},
 		{name: "pod of an unknown controller", pod: testPod(corev1.PodRunning, before, "apps.kruise.io/v1alpha1", "CloneSet"), want: "skip"},
+
+		// Tricky cases.
+		// Creation timestamps have one-second precision, so a pod from the cutoff's second may predate it.
+		{name: "created in the cutoff second", pod: testPod(corev1.PodRunning, cutoff, "apps/v1", "ReplicaSet"), want: "evict"},
+		// Evicting the replacements on each retry would never end.
+		{name: "replacement created after the cutoff", pod: testPod(corev1.PodRunning, cutoff.Add(time.Second), "apps/v1", "ReplicaSet"), want: "ignore"},
+		{name: "terminating pod", pod: terminating, want: "ignore"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
