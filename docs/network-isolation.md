@@ -26,7 +26,7 @@ ClusterNetworkPolicy is the SIG Network API for cluster-admin guardrails. It rep
 
 ## How the tool uses it
 
-One ClusterNetworkPolicy per isolation request, with A as the subject:
+Two ClusterNetworkPolicies per isolation request, one with each side as the subject. This is the one for A; the one for B swaps A and B:
 
 ```yaml
 apiVersion: policy.networking.k8s.io/v1beta1
@@ -66,7 +66,7 @@ spec:
 
 - Egress deny on A blocks A to B; ingress deny on A blocks B to A. No allow rule is added, so nothing else changes.
 - The enforcer evaluates the selectors, so pods that come and go are covered without the tool watching pods.
-- Turning isolation off deletes this one object. Nothing else was modified, so the previous connectivity comes back.
+- Turning isolation off deletes both objects. Nothing else was modified, so the previous connectivity comes back.
 
 ## Verification on kind
 
@@ -102,7 +102,7 @@ Two long-lived TCP streams from A to B (same node and other node) were opened be
 
 New connections are always evaluated, because the fast path only applies to established flows. That is why every new-connection check above was denied.
 
-Operational consequence: isolation stops new connections immediately. For an active compromise, also restart the affected pods to drop connections that already exist. Fixing this in the agent (a configurable label, a sync callback for ClusterNetworkPolicy) means patching an upstream SIG project, which is out of scope here.
+Operational consequence: isolation stops new connections immediately. For an active compromise, also restart the affected pods to drop connections that already exist; the operator evicts them when a side sets `evictExistingPods: true`. Fixing this in the agent (a configurable label, a sync callback for ClusterNetworkPolicy) means patching an upstream SIG project, which is out of scope here.
 
 ## Known limitation: NodePort through another node
 
