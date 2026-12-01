@@ -56,6 +56,22 @@ func TestEmptyNamespaceIsRejected(t *testing.T) {
 
 // Tricky cases: edges that are easy to get wrong. The comment above each test says why.
 
+// The name goes into the the-police.io/isolation label of both policies, and a label value holds at
+// most 63 characters. A longer name would be accepted and never enforced.
+func TestIsolationNameFitsInALabel(t *testing.T) {
+	ctx := context.Background()
+
+	fits := &NetworkIsolation{ObjectMeta: metav1.ObjectMeta{Name: strings.Repeat("a", 63)}, Spec: validSpec()}
+	if err := k8sClient.Create(ctx, fits); err != nil {
+		t.Errorf("Create() with a 63-character name: %v", err)
+	}
+
+	tooLong := &NetworkIsolation{ObjectMeta: metav1.ObjectMeta{Name: strings.Repeat("b", 64)}, Spec: validSpec()}
+	if err := k8sClient.Create(ctx, tooLong); err == nil || !strings.Contains(err.Error(), "at most 63 characters") {
+		t.Errorf("Create() with a 64-character name: error = %v, want it rejected", err)
+	}
+}
+
 // A false written by the Go client must stay false. With omitempty on the field, the client would
 // drop it and the API server default would turn the isolation back on.
 func TestEnabledFalseIsKept(t *testing.T) {

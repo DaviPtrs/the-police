@@ -303,6 +303,10 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: metadata.name must be at most 63 characters, so it fits in the
+            the-police.io/isolation label
+          rule: self.metadata.name.size() <= 63
     served: true
     storage: true
     subresources:
