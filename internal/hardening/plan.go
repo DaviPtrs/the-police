@@ -288,7 +288,7 @@ func (p *containerPlanner) planUser(security *corev1.SecurityContext, pod *corev
 		p.report("RunsAsRoot", "the pods run as UID 0, so runAsNonRoot and capabilities.drop stay unset")
 		return
 	case mode == v1alpha1.ModeSafe:
-		p.report("UnknownUser", "no pod reports its user, so runAsNonRoot and capabilities.drop stay unset")
+		p.report("UnknownUser", "no pod running the current template reports its user, so runAsNonRoot and capabilities.drop stay unset")
 		return
 	}
 
@@ -297,7 +297,7 @@ func (p *containerPlanner) planUser(security *corev1.SecurityContext, pod *corev
 	if known || rootUser {
 		p.report("WillNotStart", "the pods run as UID 0, so they will not start with runAsNonRoot")
 	} else {
-		p.report("MayNotStart", "no pod reports its user, so the pods may not start with runAsNonRoot")
+		p.report("MayNotStart", "no pod running the current template reports its user, so the pods may not start with runAsNonRoot")
 	}
 }
 

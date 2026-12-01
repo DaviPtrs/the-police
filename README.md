@@ -137,9 +137,10 @@ DaemonSets in the namespaces, the operator sets what is missing:
 ### Decisions
 
 - **Evidence, not guesses**: Safe mode reads, from the pod status the kubelet reports, the user each
-  container runs as. Only when every pod of the workload reports the same non-root user does it set
-  `runAsNonRoot`, and it pins that UID and GID, which changes nothing at runtime. A workload whose pods
-  run as root, or do not report their user, gets a finding instead (`RunsAsRoot`, `UnknownUser`). That
+  container runs as. Only when the workload's rollout has finished, so every pod runs the current
+  template, and every pod reports the same non-root user, does it set `runAsNonRoot`, and it pins
+  that UID and GID, which changes nothing at runtime. A workload whose pods run as root, or do not
+  report their user, gets a finding instead (`RunsAsRoot`, `UnknownUser`). That
   is what keeps hardening from turning a running workload into one that cannot start.
 - **Reported, never changed**: limits, `readOnlyRootFilesystem`, host namespaces, `hostPath`,
   `hostPort` and `runAsUser: 0`. A wrong limit gets a pod killed or throttled, and a read-only root file

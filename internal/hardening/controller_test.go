@@ -69,6 +69,7 @@ func TestReconcileApplySetsFieldsWithOwner(t *testing.T) {
 	deployment := newDeployment("apply", "web", corev1.Container{Name: "app", Image: "app"})
 	create(t, deployment)
 	createPod(t, deployment, runningAs("app", 1000))
+	markRolledOut(t, deployment)
 	wh := createHardening(t, "apply", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"apply"}, DryRun: ptr.To(false)})
 
 	if err := reconcileOnce(t, r, wh); err != nil {
@@ -174,6 +175,7 @@ func TestReconcileUndoRemovesWhatItSet(t *testing.T) {
 	for _, d := range []*appsv1.Deployment{web, kept} {
 		create(t, d)
 		createPod(t, d, runningAs("app", 1000))
+		markRolledOut(t, d)
 	}
 	before := getDeployment(t, web)
 	wh := createHardening(t, "undo", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"undo"}, DryRun: ptr.To(false)})
@@ -381,6 +383,7 @@ func TestReconcileSecondRunKeepsPreviousFields(t *testing.T) {
 
 	// Now both containers run as UID 1000, and a new generation asks for another run.
 	createPod(t, deployment, runningAs("app", 1000), runningAs("sidecar", 1000))
+	markRolledOut(t, deployment)
 	base := wh.DeepCopy()
 	wh.Spec.Namespaces = append(wh.Spec.Namespaces, "second-extra")
 	if err := k8sClient.Patch(t.Context(), wh, client.MergeFrom(base)); err != nil {
@@ -533,7 +536,7 @@ func TestReconcileTracksRollout(t *testing.T) {
 	}
 
 	// The last rollout finishes, so the tracking ends.
-	writeDeploymentStatus(t, healthy, appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1})
+	markRolledOut(t, healthy)
 	if got := reconcileResult(t, r, wh); got.RequeueAfter != 0 {
 		t.Errorf("once every rollout ended, RequeueAfter = %v, want 0", got.RequeueAfter)
 	}
@@ -605,6 +608,32 @@ func TestReconcileKeepsTrackingAfterFailedList(t *testing.T) {
 	status := expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRollingOut)
 	if status.Summary.RollingOut != 1 {
 		t.Errorf("summary = %+v, want the rollout still counted", status.Summary)
+	}
+}
+
+// Pods of an older template, as in a paused rollout, may run another image. The user they report
+// is no evidence for the template the operator changes, or Safe mode could pin it on an image that
+// runs as root.
+func TestReconcileTrustsPodsOnlyAfterRollout(t *testing.T) {
+	r := newReconciler()
+	createNamespace(t, "paused")
+	deployment := newDeployment("paused", "web", corev1.Container{Name: "app", Image: "app"})
+	create(t, deployment)
+	createPod(t, deployment, runningAs("app", 1000))
+	// The one pod still runs the template from before.
+	writeDeploymentStatus(t, deployment, appsv1.DeploymentStatus{Replicas: 1, ReadyReplicas: 1, AvailableReplicas: 1})
+	wh := createHardening(t, "paused", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"paused"}})
+
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+
+	result := expectReady(t, wh, metav1.ConditionTrue, v1alpha1.ReasonPreviewed).Workloads[0]
+	if !slices.ContainsFunc(result.Findings, func(f string) bool { return strings.Contains(f, "UnknownUser") }) {
+		t.Errorf("findings = %v, want UnknownUser while the rollout has not finished", result.Findings)
+	}
+	if slices.ContainsFunc(result.Changes, func(c string) bool { return strings.Contains(c, "runAsUser") }) {
+		t.Errorf("changes = %v, want no runAsUser taken from pods of an older template", result.Changes)
 	}
 }
 
@@ -706,6 +735,12 @@ func writeDeploymentStatus(t *testing.T, d *appsv1.Deployment, status appsv1.Dep
 	if err := k8sClient.Status().Update(t.Context(), got); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// markRolledOut writes the status of a deployment whose one pod runs its current template.
+func markRolledOut(t *testing.T, d *appsv1.Deployment) {
+	t.Helper()
+	writeDeploymentStatus(t, d, appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1})
 }
 
 func getDeployment(t *testing.T, d *appsv1.Deployment) *appsv1.Deployment {

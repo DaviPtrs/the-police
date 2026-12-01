@@ -198,11 +198,17 @@ func (r *Reconciler) harden(ctx context.Context, wh *v1alpha1.WorkloadHardening,
 		return result, nil
 	}
 
-	pods, err := r.podsOf(ctx, w)
-	if err != nil {
-		return result, err
+	// Pods of an older template, as in a paused rollout, may run another image, so the user they
+	// report is evidence only once every pod runs the current template.
+	var identities map[string]Identity
+	if rolledOut(w.Object) {
+		pods, err := r.podsOf(ctx, w)
+		if err != nil {
+			return result, err
+		}
+		identities = observedIdentities(pods)
 	}
-	plan := planPodSpec(w.spec, observedIdentities(pods), wh.Spec.Mode, r.Config.Hardening.DefaultRequests)
+	plan := planPodSpec(w.spec, identities, wh.Spec.Mode, r.Config.Hardening.DefaultRequests)
 	logger.V(1).Info("Planned", "changes", len(plan.Changes), "findings", len(plan.Findings))
 	for _, finding := range plan.Findings {
 		hardeningFindings.WithLabelValues(wh.Name, w.GetNamespace(), finding.Code).Inc()
