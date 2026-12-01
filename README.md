@@ -166,7 +166,9 @@ DaemonSets in the namespaces, the operator sets what is missing:
   ends in `Applied` or `RolloutFailed`.
 - **Undo**: `undo: true` removes every field the operator set, and puts back the values that
   RestrictedOverwrite replaced, kept in an annotation. It is one apply, so one rollout. While `dryRun`
-  is true, it is a preview too.
+  is true, it is a preview too. A value is put back only while the annotation and the field are still
+  the operator's: an annotation someone else rewrote is ignored, and a field its owner set again
+  keeps their value.
 - **One run per spec generation**, like a Job: a workload created later is not touched, because
   changing a workload right after its owner deployed it rolls it out a second time. To include new
   workloads, edit the spec: `dryRun: true` previews again, then `dryRun: false` applies. Keeping new

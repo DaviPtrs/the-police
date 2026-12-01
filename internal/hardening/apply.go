@@ -46,7 +46,7 @@ func buildApply(workload client.Object, spec corev1.PodSpec, plan Plan, hardened
 	if err := unstructured.SetNestedField(object, hardenedBy, "metadata", "labels", hardenedByLabel); err != nil {
 		return nil, err
 	}
-	if err := recordOriginals(object, workload, spec, plan); err != nil {
+	if err := recordOriginals(object, spec, plan); err != nil {
 		return nil, err
 	}
 

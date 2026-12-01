@@ -661,6 +661,102 @@ func TestReconcileLeavesResourcesToLimitRange(t *testing.T) {
 	}
 }
 
+// Whoever can edit a workload can rewrite the originals annotation. The undo must not write their
+// values with the operator's permissions: only the annotation the operator wrote counts.
+func TestReconcileUndoIgnoresOthersAnnotation(t *testing.T) {
+	r := newReconciler()
+	createNamespace(t, "forged")
+	deployment := newDeployment("forged", "web", corev1.Container{Name: "app", Image: "app"})
+	create(t, deployment)
+	wh := createHardening(t, "forged", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"forged"}, DryRun: ptr.To(false)})
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+	forged := getDeployment(t, deployment)
+	forged.Annotations = map[string]string{originalsAnnotation: `{"app":{"securityContext.privileged":true}}`}
+	if err := k8sClient.Update(t.Context(), forged); err != nil {
+		t.Fatal(err)
+	}
+
+	setSpec(t, wh, func(spec *v1alpha1.WorkloadHardeningSpec) { spec.Undo = true })
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+
+	expectReady(t, wh, metav1.ConditionTrue, v1alpha1.ReasonReverted)
+	if got := getDeployment(t, deployment).Spec.Template.Spec.Containers[0].SecurityContext; got != nil {
+		t.Errorf("securityContext after the undo = %+v, want none, and no privileged from the annotation", got)
+	}
+}
+
+// A replaced field that the owner set again since is theirs. The undo keeps their value instead of
+// the old one, which the API server would refuse as a conflict.
+func TestReconcileUndoKeepsValueSetAgain(t *testing.T) {
+	r := newReconciler()
+	createNamespace(t, "set-again")
+	security := &corev1.SecurityContext{SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined}}
+	deployment := newDeployment("set-again", "web", corev1.Container{Name: "app", Image: "app", SecurityContext: security})
+	create(t, deployment)
+	wh := createHardening(t, "set-again", v1alpha1.WorkloadHardeningSpec{
+		Namespaces: []string{"set-again"},
+		Mode:       v1alpha1.ModeRestrictedOverwrite,
+		DryRun:     ptr.To(false),
+	})
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+	localhost := &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeLocalhost, LocalhostProfile: ptr.To("profiles/app.json")}
+	edited := getDeployment(t, deployment)
+	edited.Spec.Template.Spec.Containers[0].SecurityContext.SeccompProfile = localhost
+	if err := k8sClient.Update(t.Context(), edited); err != nil {
+		t.Fatal(err)
+	}
+
+	setSpec(t, wh, func(spec *v1alpha1.WorkloadHardeningSpec) { spec.Undo = true })
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+
+	if findings := expectReady(t, wh, metav1.ConditionTrue, v1alpha1.ReasonReverted).Workloads[0].Findings; len(findings) != 0 {
+		t.Errorf("findings = %v, want the undo applied without a conflict", findings)
+	}
+	got := getDeployment(t, deployment).Spec.Template.Spec.Containers[0].SecurityContext
+	if diff := cmp.Diff(&corev1.SecurityContext{SeccompProfile: localhost}, got); diff != "" {
+		t.Errorf("securityContext after the undo mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// During a rollout, the Deployment controller keeps writing the status, which changes the
+// resourceVersion. An undo, most needed then, must not be refused for it.
+func TestReconcileUndoDuringRollout(t *testing.T) {
+	createNamespace(t, "undo-rollout")
+	deployment := newDeployment("undo-rollout", "web", corev1.Container{Name: "app", Image: "app"})
+	create(t, deployment)
+	wh := createHardening(t, "undo-rollout", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"undo-rollout"}, DryRun: ptr.To(false)})
+	r := newReconciler()
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+
+	setSpec(t, wh, func(spec *v1alpha1.WorkloadHardeningSpec) { spec.Undo = true })
+	r.Client = interceptor.NewClient(k8sClient, interceptor.Funcs{
+		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+			markRolledOut(t, deployment)
+			return c.Apply(ctx, obj, opts...)
+		},
+	})
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+
+	if findings := expectReady(t, wh, metav1.ConditionTrue, v1alpha1.ReasonReverted).Workloads[0].Findings; len(findings) != 0 {
+		t.Errorf("findings = %v, want the undo applied", findings)
+	}
+	if got := getDeployment(t, deployment).Spec.Template.Spec.Containers[0].SecurityContext; got != nil {
+		t.Errorf("securityContext after the undo = %+v, want none", got)
+	}
+}
+
 func newReconciler() *Reconciler {
 	return &Reconciler{
 		Client: k8sClient,

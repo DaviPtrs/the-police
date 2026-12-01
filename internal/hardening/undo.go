@@ -19,11 +19,14 @@ const originalsAnnotation = "the-police.io/originals"
 // originals are the values RestrictedOverwrite replaced, by container name and field path.
 type originals map[string]map[string]any
 
-func readOriginals(workload client.Object) (originals, error) {
+// readOriginals reads the annotation from the fields the operator owns. Whoever can edit the workload
+// can write the annotation, but then it is theirs, and an undo must not apply their values as the
+// operator.
+func readOriginals(owned map[string]any) (originals, error) {
 	saved := originals{}
-	data, ok := workload.GetAnnotations()[originalsAnnotation]
-	if !ok {
-		return saved, nil
+	data, found, err := unstructured.NestedString(owned, "metadata", "annotations", originalsAnnotation)
+	if err != nil || !found {
+		return saved, err
 	}
 	if err := json.Unmarshal([]byte(data), &saved); err != nil {
 		return nil, fmt.Errorf("reading the %s annotation: %w", originalsAnnotation, err)
@@ -35,8 +38,8 @@ func readOriginals(workload client.Object) (originals, error) {
 // on the container itself are kept: a value the container inherits from the pod comes back once the
 // operator's field is gone. Values saved by earlier runs stay; when someone set a field again and the
 // plan replaces it once more, the newer value is the one an undo puts back.
-func recordOriginals(object map[string]any, workload client.Object, spec corev1.PodSpec, plan Plan) error {
-	saved, err := readOriginals(workload)
+func recordOriginals(object map[string]any, spec corev1.PodSpec, plan Plan) error {
+	saved, err := readOriginals(object)
 	if err != nil {
 		return err
 	}
@@ -92,11 +95,17 @@ func buildUndo(workload client.Object, spec corev1.PodSpec) (*unstructured.Unstr
 	if err != nil {
 		return nil, nil, err
 	}
-	saved, err := readOriginals(workload)
+	saved, err := readOriginals(ownedObject)
+	if err != nil {
+		return nil, nil, err
+	}
+	saved, err = stillOwned(ownedObject, spec, saved)
 	if err != nil {
 		return nil, nil, err
 	}
 
+	// No resourceVersion, unlike an apply: the controller's status updates change it during a
+	// rollout, which is when an undo is needed, and an undo only drops fields or puts saved ones back.
 	apply := &unstructured.Unstructured{Object: map[string]any{"apiVersion": ownedObject["apiVersion"], "kind": ownedObject["kind"]}}
 	apply.SetNamespace(workload.GetNamespace())
 	apply.SetName(workload.GetName())
@@ -106,10 +115,49 @@ func buildUndo(workload client.Object, spec corev1.PodSpec) (*unstructured.Unstr
 	if err := restoreContainers(apply.Object, "containers", spec.Containers, saved); err != nil {
 		return nil, nil, err
 	}
-	// Like an apply, the undo is refused if the workload changed after it was read.
-	apply.SetResourceVersion(workload.GetResourceVersion())
 	lines, err := undone(ownedObject, saved)
 	return apply, lines, err
+}
+
+// stillOwned keeps the saved values of the fields the operator still owns. A field someone set again
+// since is theirs: putting the old value back would overwrite their choice, and the API server would
+// refuse it as a conflict. Such a field is set on the workload but not among the operator's fields.
+// An empty list, as capabilities.add after an overwrite, is in neither, and is still the operator's.
+func stillOwned(owned map[string]any, spec corev1.PodSpec, saved originals) (originals, error) {
+	ownedContainers := map[string]map[string]any{}
+	for _, field := range []string{"initContainers", "containers"} {
+		containers, _, err := unstructured.NestedSlice(owned, "spec", "template", "spec", field)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range containers {
+			if container, ok := item.(map[string]any); ok {
+				name, _ := container["name"].(string)
+				ownedContainers[name] = container
+			}
+		}
+	}
+
+	kept := originals{}
+	for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {
+		live, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&c)
+		if err != nil {
+			return nil, err
+		}
+		for path, value := range saved[c.Name] {
+			keys := strings.Split(path, ".")
+			_, ownedSet, _ := unstructured.NestedFieldNoCopy(ownedContainers[c.Name], keys...)
+			_, liveSet, _ := unstructured.NestedFieldNoCopy(live, keys...)
+			if liveSet && !ownedSet {
+				continue
+			}
+			if kept[c.Name] == nil {
+				kept[c.Name] = map[string]any{}
+			}
+			kept[c.Name][path] = value
+		}
+	}
+	return kept, nil
 }
 
 // restoreContainers puts the saved originals in the undo, in the workload's container order.
