@@ -52,6 +52,23 @@ func TestHardeningDryRunFalseIsKept(t *testing.T) {
 	}
 }
 
+// The name goes into the the-police.io/hardened-by label of each workload the request changes, and a
+// label value holds at most 63 characters.
+func TestHardeningNameFitsInALabel(t *testing.T) {
+	ctx := context.Background()
+	spec := WorkloadHardeningSpec{Namespaces: []string{"tenant-a"}}
+
+	fits := &WorkloadHardening{ObjectMeta: metav1.ObjectMeta{Name: strings.Repeat("a", 63)}, Spec: spec}
+	if err := k8sClient.Create(ctx, fits); err != nil {
+		t.Errorf("Create() with a 63-character name: %v", err)
+	}
+
+	tooLong := &WorkloadHardening{ObjectMeta: metav1.ObjectMeta{Name: strings.Repeat("b", 64)}, Spec: spec}
+	if err := k8sClient.Create(ctx, tooLong); err == nil || !strings.Contains(err.Error(), "at most 63 characters") {
+		t.Errorf("Create() with a 64-character name: error = %v, want it rejected", err)
+	}
+}
+
 func TestHardeningRejectsInvalidSpec(t *testing.T) {
 	tests := []struct {
 		name    string

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -22,8 +23,12 @@ import (
 	"github.com/DaviPtrs/the-police/internal/config"
 )
 
-// maxResults caps status.workloads. The summary still counts every workload.
-const maxResults = 50
+const (
+	// maxResults caps status.workloads. The summary still counts every workload.
+	maxResults = 50
+	// maxFailedNames caps the failed workloads that the Ready message names.
+	maxFailedNames = 10
+)
 
 // Reconciler runs each WorkloadHardening once per spec generation.
 type Reconciler struct {
@@ -45,31 +50,44 @@ type workload struct {
 // +kubebuilder:rbac:groups=the-police.io,resources=workloadhardenings,verbs=get;list;watch
 // +kubebuilder:rbac:groups=the-police.io,resources=workloadhardenings/status,verbs=patch
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
-// +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets;daemonsets,verbs=list;patch
+// +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets;daemonsets,verbs=get;list;patch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
 
-// Reconcile hardens, or previews, the workloads of one WorkloadHardening when its spec is new, and
-// records the result in its status.
+// Reconcile hardens, or previews, the workloads of one WorkloadHardening when its spec is new, then
+// follows the rollouts the apply started. It records both in the status.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var wh v1alpha1.WorkloadHardening
 	if err := r.Get(ctx, req.NamespacedName, &wh); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	// One run per generation, like a Job: a restart of the operator must not harden again.
-	if !wh.DeletionTimestamp.IsZero() || wh.Status.ObservedGeneration == wh.Generation {
+	if !wh.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
 	base := wh.DeepCopy()
 
-	results, missing, runErr := r.run(ctx, &wh)
-	setStatus(&wh, results, missing, runErr)
-
-	if err := r.Status().Patch(ctx, &wh, client.MergeFrom(base)); err != nil {
-		return ctrl.Result{}, fmt.Errorf("patching status: %w", err)
+	var err error
+	switch {
+	case wh.Status.ObservedGeneration != wh.Generation:
+		started := metav1.Now().Rfc3339Copy()
+		results, missing, runErr := r.run(ctx, &wh)
+		setStatus(&wh, results, missing, runErr, started)
+		// A failed run keeps the old observedGeneration, so the retry runs it again. Workloads
+		// already done get the same apply, which changes nothing.
+		err = runErr
+	case wh.Status.Summary.RollingOut > 0:
+		err = r.trackRollouts(ctx, &wh)
+	default:
+		// One run per generation, like a Job: a restart of the operator must not harden again.
+		return ctrl.Result{}, nil
 	}
-	// A failed run keeps the old observedGeneration, so the retry runs it again. Workloads already
-	// done get the same apply, which changes nothing.
-	return ctrl.Result{}, runErr
+
+	if patchErr := r.Status().Patch(ctx, &wh, client.MergeFrom(base)); patchErr != nil {
+		return ctrl.Result{}, fmt.Errorf("patching status: %w", patchErr)
+	}
+	if err == nil && wh.Status.Summary.RollingOut > 0 {
+		return ctrl.Result{RequeueAfter: rolloutPollInterval}, nil
+	}
+	return ctrl.Result{}, err
 }
 
 // run hardens, or previews, the workloads of each namespace in the spec. A failure does not stop
@@ -106,13 +124,14 @@ func (r *Reconciler) run(ctx context.Context, wh *v1alpha1.WorkloadHardening) ([
 	return results, missing, errors.Join(errs...)
 }
 
-// listWorkloads returns the Deployments, StatefulSets and DaemonSets of a namespace.
-func (r *Reconciler) listWorkloads(ctx context.Context, namespace string) ([]workload, error) {
+// listWorkloads returns the Deployments, StatefulSets and DaemonSets of a namespace that match the
+// options.
+func (r *Reconciler) listWorkloads(ctx context.Context, namespace string, options ...client.ListOption) ([]workload, error) {
 	var deployments appsv1.DeploymentList
 	var statefulSets appsv1.StatefulSetList
 	var daemonSets appsv1.DaemonSetList
 	for _, list := range []client.ObjectList{&deployments, &statefulSets, &daemonSets} {
-		if err := r.Reader.List(ctx, list, client.InNamespace(namespace)); err != nil {
+		if err := r.Reader.List(ctx, list, append(options, client.InNamespace(namespace))...); err != nil {
 			return nil, err
 		}
 	}
@@ -151,7 +170,7 @@ func (r *Reconciler) harden(ctx context.Context, wh *v1alpha1.WorkloadHardening,
 		return result, nil
 	}
 
-	apply, err := buildApply(w.Object, w.spec, plan)
+	apply, err := buildApply(w.Object, w.spec, plan, wh.Name)
 	if err != nil {
 		return result, err
 	}
@@ -195,32 +214,80 @@ func (r *Reconciler) podsOf(ctx context.Context, w workload) ([]corev1.Pod, erro
 }
 
 // setStatus records the results of a run and the Ready condition that sums it up.
-func setStatus(wh *v1alpha1.WorkloadHardening, results []v1alpha1.WorkloadResult, missing []string, runErr error) {
+func setStatus(wh *v1alpha1.WorkloadHardening, results []v1alpha1.WorkloadResult, missing []string, runErr error, started metav1.Time) {
 	wh.Status.Summary = summarize(results)
 	wh.Status.Workloads = results[:min(len(results), maxResults)]
 	wh.Status.Truncated = len(results) > maxResults
+	wh.Status.MissingNamespaces = missing
+	wh.Status.AppliedAt = nil
 
-	ready := metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: wh.Generation}
 	switch {
 	case runErr != nil:
-		ready.Status = metav1.ConditionFalse
-		ready.Reason = v1alpha1.ReasonApplyFailed
-		ready.Message = runErr.Error()
+		setReady(wh, metav1.ConditionFalse, v1alpha1.ReasonApplyFailed, runErr.Error())
+		return
 	case ptr.Deref(wh.Spec.DryRun, true):
-		ready.Reason = v1alpha1.ReasonPreviewed
-		ready.Message = "dryRun is true, so nothing was changed"
+		setReady(wh, metav1.ConditionTrue, v1alpha1.ReasonPreviewed, "dryRun is true, so nothing was changed")
 	default:
-		ready.Reason = v1alpha1.ReasonApplied
-		ready.Message = "the changes were applied"
+		wh.Status.AppliedAt = &started
+		// Every workload the apply changed starts a rollout.
+		wh.Status.Summary.RollingOut = wh.Status.Summary.Changed
+		setRolloutReady(wh, nil)
 	}
-	if len(missing) > 0 {
-		ready.Message += "; namespaces not found: " + strings.Join(missing, ", ")
-	}
-	meta.SetStatusCondition(&wh.Status.Conditions, ready)
+	wh.Status.ObservedGeneration = wh.Generation
+}
 
-	if runErr == nil {
-		wh.Status.ObservedGeneration = wh.Generation
+// trackRollouts counts how far the rollouts of the workloads this request changed got. They carry its
+// hardenedByLabel, so every one of them is followed, not only those the status lists.
+func (r *Reconciler) trackRollouts(ctx context.Context, wh *v1alpha1.WorkloadHardening) error {
+	now := time.Now()
+	var failed []string
+	wh.Status.Summary.RollingOut = 0
+	wh.Status.Summary.RolloutFailed = 0
+	for _, namespace := range wh.Spec.Namespaces {
+		workloads, err := r.listWorkloads(ctx, namespace, client.MatchingLabels{hardenedByLabel: wh.Name})
+		if err != nil {
+			return fmt.Errorf("listing workloads in %s: %w", namespace, err)
+		}
+		for _, w := range workloads {
+			switch rolloutState(w.Object, wh.Status.AppliedAt.Time, now) {
+			case rolloutProgressing:
+				wh.Status.Summary.RollingOut++
+			case rolloutFailed:
+				wh.Status.Summary.RolloutFailed++
+				failed = append(failed, fmt.Sprintf("%s %s/%s", w.kind, namespace, w.GetName()))
+			}
+		}
 	}
+	setRolloutReady(wh, failed)
+	return nil
+}
+
+// setRolloutReady sets Ready from the rollout counts. A failed rollout shows at once, even while
+// others still run.
+func setRolloutReady(wh *v1alpha1.WorkloadHardening, failed []string) {
+	rollingOut := wh.Status.Summary.RollingOut
+	switch {
+	case len(failed) > 0:
+		if len(failed) > maxFailedNames {
+			failed = append(failed[:maxFailedNames], fmt.Sprintf("and %d more", len(failed)-maxFailedNames))
+		}
+		message := fmt.Sprintf("not rolled out: %s; still rolling out: %d", strings.Join(failed, ", "), rollingOut)
+		setReady(wh, metav1.ConditionFalse, v1alpha1.ReasonRolloutFailed, message)
+	case rollingOut > 0:
+		setReady(wh, metav1.ConditionFalse, v1alpha1.ReasonRollingOut, fmt.Sprintf("still rolling out: %d", rollingOut))
+	default:
+		setReady(wh, metav1.ConditionTrue, v1alpha1.ReasonApplied, "the changes were applied")
+	}
+}
+
+func setReady(wh *v1alpha1.WorkloadHardening, status metav1.ConditionStatus, reason, message string) {
+	meta.SetStatusCondition(&wh.Status.Conditions, metav1.Condition{
+		Type:               v1alpha1.ConditionReady,
+		Status:             status,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: wh.Generation,
+	})
 }
 
 func summarize(results []v1alpha1.WorkloadResult) v1alpha1.HardeningSummary {

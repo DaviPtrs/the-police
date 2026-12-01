@@ -96,6 +96,11 @@ spec:
           status:
             description: WorkloadHardeningStatus is the observed state of a WorkloadHardening.
             properties:
+              appliedAt:
+                description: appliedAt is when the last run applied its changes. Rollouts
+                  are tracked from then on.
+                format: date-time
+                type: string
               conditions:
                 description: conditions describe the current state.
                 items:
@@ -156,6 +161,14 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              missingNamespaces:
+                description: missingNamespaces lists the namespaces of the spec that
+                  did not exist when the run happened.
+                items:
+                  type: string
+                maxItems: 100
+                type: array
+                x-kubernetes-list-type: set
               observedGeneration:
                 description: observedGeneration is the spec generation the status
                   describes.
@@ -175,6 +188,16 @@ spec:
                       being changed.
                     format: int32
                     type: integer
+                  rollingOut:
+                    description: rollingOut is how many changed workloads are still
+                      rolling out.
+                    format: int32
+                    type: integer
+                  rolloutFailed:
+                    description: rolloutFailed is how many changed workloads did not
+                      roll out in time.
+                    format: int32
+                    type: integer
                   skipped:
                     description: skipped is how many were left alone, such as those
                       that opted out.
@@ -187,6 +210,8 @@ spec:
                 required:
                 - changed
                 - findings
+                - rollingOut
+                - rolloutFailed
                 - skipped
                 - workloads
                 type: object
@@ -235,6 +260,10 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: metadata.name must be at most 63 characters, so it fits in the
+            the-police.io/hardened-by label
+          rule: self.metadata.name.size() <= 63
     served: true
     storage: true
     subresources:

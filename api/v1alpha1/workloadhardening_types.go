@@ -49,6 +49,10 @@ type WorkloadHardeningStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
+	// appliedAt is when the last run applied its changes. Rollouts are tracked from then on.
+	// +optional
+	AppliedAt *metav1.Time `json:"appliedAt,omitempty"`
+
 	// summary counts the results over every workload, including those beyond the workloads list.
 	// +optional
 	Summary HardeningSummary `json:"summary,omitzero"`
@@ -61,6 +65,12 @@ type WorkloadHardeningStatus struct {
 	// truncated is true when there were more workloads than the workloads list holds.
 	// +optional
 	Truncated bool `json:"truncated,omitempty"`
+
+	// missingNamespaces lists the namespaces of the spec that did not exist when the run happened.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=100
+	MissingNamespaces []string `json:"missingNamespaces,omitempty"`
 
 	// conditions describe the current state.
 	// +listType=map
@@ -79,6 +89,10 @@ type HardeningSummary struct {
 	Skipped int32 `json:"skipped"`
 	// findings is how many issues were reported without being changed.
 	Findings int32 `json:"findings"`
+	// rollingOut is how many changed workloads are still rolling out.
+	RollingOut int32 `json:"rollingOut"`
+	// rolloutFailed is how many changed workloads did not roll out in time.
+	RolloutFailed int32 `json:"rolloutFailed"`
 }
 
 // WorkloadResult is what a WorkloadHardening did, or would do, to one workload.
@@ -102,8 +116,10 @@ type WorkloadResult struct {
 
 // Reasons of the Ready condition of a WorkloadHardening, besides ReasonApplyFailed.
 const (
-	ReasonPreviewed = "Previewed"
-	ReasonApplied   = "Applied"
+	ReasonPreviewed     = "Previewed"
+	ReasonRollingOut    = "RollingOut"
+	ReasonRolloutFailed = "RolloutFailed"
+	ReasonApplied       = "Applied"
 )
 
 // +kubebuilder:object:root=true
@@ -116,6 +132,7 @@ const (
 // +kubebuilder:printcolumn:name="Changed",type=integer,JSONPath=`.status.summary.changed`
 // +kubebuilder:printcolumn:name="Findings",type=integer,JSONPath=`.status.summary.findings`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63",message="metadata.name must be at most 63 characters, so it fits in the the-police.io/hardened-by label"
 
 // WorkloadHardening hardens the workloads of some namespaces once per spec generation: it fills
 // missing security settings and resource requests, and reports what it does not change.

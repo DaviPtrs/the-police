@@ -38,6 +38,7 @@ rules:
   - deployments
   - statefulsets
   verbs:
+  - get
   - list
   - patch
 - apiGroups:

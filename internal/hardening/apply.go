@@ -11,17 +11,23 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// fieldOwner is the field manager of every field hardening sets. The workload's managedFields show
-// which fields it set.
-const fieldOwner = "the-police"
+const (
+	// fieldOwner is the field manager of every field hardening sets. The workload's managedFields
+	// show which fields it set.
+	fieldOwner = "the-police"
+	// hardenedByLabel names the WorkloadHardening that last changed a workload. Rollouts are
+	// followed by it, and it lists everything a request changed: kubectl get deploy -A -l <label>=<name>.
+	hardenedByLabel = "the-police.io/hardened-by"
+)
 
-// buildApply returns the server-side apply request that adds a plan to a workload.
+// buildApply returns the server-side apply request that adds a plan to a workload, and labels the
+// workload with the WorkloadHardening that changed it.
 //
 // An apply must list every field its owner still wants, because the API server removes the owner's
 // fields that the apply leaves out. So the request starts from the fields the operator set in earlier
 // runs and adds the plan. It is built as plain JSON: the typed apply configurations leave empty lists
 // out, and only an empty list removes the capabilities someone else added.
-func buildApply(workload client.Object, spec corev1.PodSpec, plan Plan) (*unstructured.Unstructured, error) {
+func buildApply(workload client.Object, spec corev1.PodSpec, plan Plan, hardenedBy string) (*unstructured.Unstructured, error) {
 	owned, err := extract(workload)
 	if err != nil {
 		return nil, err
@@ -34,6 +40,10 @@ func buildApply(workload client.Object, spec corev1.PodSpec, plan Plan) (*unstru
 		return nil, err
 	}
 	if err := overlayContainers(object, "containers", spec.Containers, plan.Containers); err != nil {
+		return nil, err
+	}
+	// On the workload's own metadata, outside the pod template, so it starts no rollout.
+	if err := unstructured.SetNestedField(object, hardenedBy, "metadata", "labels", hardenedByLabel); err != nil {
 		return nil, err
 	}
 

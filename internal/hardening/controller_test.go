@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	appsv1 "k8s.io/api/apps/v1"
@@ -35,7 +36,7 @@ func TestReconcileDryRunChangesNothing(t *testing.T) {
 	if got := getDeployment(t, deployment); got.ResourceVersion != deployment.ResourceVersion {
 		t.Errorf("the preview changed the deployment, resourceVersion %s -> %s", deployment.ResourceVersion, got.ResourceVersion)
 	}
-	status := expectReady(t, wh, v1alpha1.ReasonPreviewed)
+	status := expectReady(t, wh, metav1.ConditionTrue, v1alpha1.ReasonPreviewed)
 	if len(status.Workloads) != 1 {
 		t.Fatalf("status.workloads = %+v, want the deployment", status.Workloads)
 	}
@@ -51,7 +52,7 @@ func TestReconcileDryRunChangesNothing(t *testing.T) {
 }
 
 // Applying sets the planned fields with the operator as their field manager, so the workload's
-// managedFields show who set them.
+// managedFields show who set them, and labels the workload with the request that changed it.
 func TestReconcileApplySetsFieldsWithOwner(t *testing.T) {
 	r := newReconciler()
 	createNamespace(t, "apply")
@@ -75,7 +76,10 @@ func TestReconcileApplySetsFieldsWithOwner(t *testing.T) {
 	if !appliedByOperator(got) {
 		t.Errorf("managedFields have no apply by %s: %+v", fieldOwner, got.ManagedFields)
 	}
-	expectReady(t, wh, v1alpha1.ReasonApplied)
+	if got.Labels[hardenedByLabel] != "apply" {
+		t.Errorf("labels = %v, want %s=apply", got.Labels, hardenedByLabel)
+	}
+	expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRollingOut)
 }
 
 // Server-side apply removes the fields an owner leaves out of its apply, so the second run must
@@ -158,7 +162,7 @@ func TestReconcileSkipsProtectedOptOutGitOps(t *testing.T) {
 	if !appliedByOperator(getDeployment(t, plain)) {
 		t.Error("the plain deployment was not hardened")
 	}
-	status := expectReady(t, wh, v1alpha1.ReasonApplied)
+	status := expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRollingOut)
 	skipped := map[string]string{}
 	for _, result := range status.Workloads {
 		skipped[result.Name] = result.Skipped
@@ -200,23 +204,26 @@ func TestReconcileOverwriteRemovesAddedCapabilities(t *testing.T) {
 }
 
 // The status lists at most 50 workloads, so a big namespace cannot grow the object past what the
-// API server stores, while the summary still counts every workload.
+// API server stores. The summary still counts every workload, and the rollouts of all of them are
+// followed through the hardened-by label, not only those listed.
 func TestReconcileStatusIsCapped(t *testing.T) {
 	r := newReconciler()
 	createNamespace(t, "capped")
 	for i := range maxResults + 1 {
 		create(t, newDeployment("capped", fmt.Sprintf("web-%02d", i), corev1.Container{Name: "app", Image: "app"}))
 	}
-	wh := createHardening(t, "capped", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"capped"}})
+	wh := createHardening(t, "capped", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"capped"}, DryRun: ptr.To(false)})
 
-	if err := reconcileOnce(t, r, wh); err != nil {
-		t.Fatal(err)
+	// The apply, then the first check of the rollouts it started.
+	reconcileResult(t, r, wh)
+	reconcileResult(t, r, wh)
+
+	status := expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRollingOut)
+	if len(status.Workloads) != maxResults || !status.Truncated {
+		t.Errorf("got %d workloads listed, truncated %v; want %d listed, truncated", len(status.Workloads), status.Truncated, maxResults)
 	}
-
-	status := expectReady(t, wh, v1alpha1.ReasonPreviewed)
-	if len(status.Workloads) != maxResults || !status.Truncated || status.Summary.Workloads != maxResults+1 {
-		t.Errorf("got %d workloads listed, truncated %v, summary %+v; want %d listed, truncated, %d counted",
-			len(status.Workloads), status.Truncated, status.Summary, maxResults, maxResults+1)
+	if status.Summary.Workloads != maxResults+1 || status.Summary.RollingOut != maxResults+1 {
+		t.Errorf("summary = %+v, want %d workloads counted and %d rolling out", status.Summary, maxResults+1, maxResults+1)
 	}
 }
 
@@ -247,11 +254,67 @@ func TestHardenReportsWorkloadChangedSinceRead(t *testing.T) {
 	}
 }
 
+// After an apply, the status follows each changed workload until its pods run the new template. A
+// failed rollout shows at once, while the others are still followed.
+func TestReconcileTracksRollout(t *testing.T) {
+	r := newReconciler()
+	createNamespace(t, "rollout")
+	healthy := newDeployment("rollout", "healthy", corev1.Container{Name: "app", Image: "app"})
+	broken := newDeployment("rollout", "broken", corev1.Container{Name: "app", Image: "app"})
+	deleted := newDeployment("rollout", "deleted", corev1.Container{Name: "app", Image: "app"})
+	// Never rolls out, but the request does not change it, so its rollout is not this request's.
+	untouched := newDeployment("rollout", "untouched", corev1.Container{Name: "app", Image: "app"})
+	untouched.Labels = map[string]string{optOutLabel: "true"}
+	for _, d := range []*appsv1.Deployment{healthy, broken, deleted, untouched} {
+		create(t, d)
+	}
+	wh := createHardening(t, "rollout", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"rollout"}, DryRun: ptr.To(false)})
+
+	if got := reconcileResult(t, r, wh); got.RequeueAfter != rolloutPollInterval {
+		t.Errorf("after the apply, RequeueAfter = %v, want %v", got.RequeueAfter, rolloutPollInterval)
+	}
+	expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRollingOut)
+
+	// One rollout passes its progress deadline, one has not started yet, and one workload is gone.
+	writeDeploymentStatus(t, broken, appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{
+		{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"},
+	}})
+	if err := k8sClient.Delete(t.Context(), deleted); err != nil {
+		t.Fatal(err)
+	}
+	if got := reconcileResult(t, r, wh); got.RequeueAfter != rolloutPollInterval {
+		t.Errorf("while one rollout runs, RequeueAfter = %v, want %v", got.RequeueAfter, rolloutPollInterval)
+	}
+	status := expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRolloutFailed)
+	if status.Summary.RollingOut != 1 || status.Summary.RolloutFailed != 1 {
+		t.Errorf("summary = %+v, want 1 rolling out and 1 failed", status.Summary)
+	}
+
+	// The last rollout finishes, so the tracking ends.
+	writeDeploymentStatus(t, healthy, appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1})
+	if got := reconcileResult(t, r, wh); got.RequeueAfter != 0 {
+		t.Errorf("once every rollout ended, RequeueAfter = %v, want 0", got.RequeueAfter)
+	}
+	status = expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRolloutFailed)
+	if status.Summary.RollingOut != 0 || status.Summary.RolloutFailed != 1 {
+		t.Errorf("summary = %+v, want 0 rolling out and 1 failed", status.Summary)
+	}
+	ready := meta.FindStatusCondition(status.Conditions, v1alpha1.ConditionReady)
+	if wantMessage := "not rolled out: Deployment rollout/broken; still rolling out: 0"; ready.Message != wantMessage {
+		t.Errorf("Ready message = %q, want %q", ready.Message, wantMessage)
+	}
+}
+
 func TestSetStatus(t *testing.T) {
 	results := []v1alpha1.WorkloadResult{
 		{Name: "changed", Changes: []string{"app: securityContext.allowPrivilegeEscalation = false"}, Findings: []string{"app: RunsAsRoot: ..."}},
 		{Name: "skipped", Skipped: "protected namespace"},
 	}
+	counted := v1alpha1.HardeningSummary{Workloads: 2, Changed: 1, Skipped: 1, Findings: 1}
+	rollingOut := counted
+	rollingOut.RollingOut = 1
+	started := metav1.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
 	tests := []struct {
 		name           string
 		dryRun         bool
@@ -261,6 +324,8 @@ func TestSetStatus(t *testing.T) {
 		wantReason     string
 		wantMessage    string
 		wantGeneration int64
+		wantAppliedAt  bool
+		wantSummary    v1alpha1.HardeningSummary
 	}{
 		{
 			name:           "a preview",
@@ -268,15 +333,19 @@ func TestSetStatus(t *testing.T) {
 			missing:        []string{"typo"},
 			wantStatus:     metav1.ConditionTrue,
 			wantReason:     v1alpha1.ReasonPreviewed,
-			wantMessage:    "dryRun is true, so nothing was changed; namespaces not found: typo",
+			wantMessage:    "dryRun is true, so nothing was changed",
 			wantGeneration: 2,
+			wantSummary:    counted,
 		},
 		{
+			// Every changed workload starts a rollout.
 			name:           "an apply",
-			wantStatus:     metav1.ConditionTrue,
-			wantReason:     v1alpha1.ReasonApplied,
-			wantMessage:    "the changes were applied",
+			wantStatus:     metav1.ConditionFalse,
+			wantReason:     v1alpha1.ReasonRollingOut,
+			wantMessage:    "still rolling out: 1",
 			wantGeneration: 2,
+			wantAppliedAt:  true,
+			wantSummary:    rollingOut,
 		},
 		{
 			// The old generation stays, so the retry runs the spec again.
@@ -286,6 +355,7 @@ func TestSetStatus(t *testing.T) {
 			wantReason:     v1alpha1.ReasonApplyFailed,
 			wantMessage:    "listing workloads in shop: timeout",
 			wantGeneration: 1,
+			wantSummary:    counted,
 		},
 	}
 	for _, tt := range tests {
@@ -296,7 +366,7 @@ func TestSetStatus(t *testing.T) {
 				Status:     v1alpha1.WorkloadHardeningStatus{ObservedGeneration: 1},
 			}
 
-			setStatus(wh, results, tt.missing, tt.runErr)
+			setStatus(wh, results, tt.missing, tt.runErr, started)
 
 			ready := meta.FindStatusCondition(wh.Status.Conditions, v1alpha1.ConditionReady)
 			if ready.Status != tt.wantStatus || ready.Reason != tt.wantReason || ready.Message != tt.wantMessage {
@@ -305,11 +375,33 @@ func TestSetStatus(t *testing.T) {
 			if wh.Status.ObservedGeneration != tt.wantGeneration {
 				t.Errorf("observedGeneration = %d, want %d", wh.Status.ObservedGeneration, tt.wantGeneration)
 			}
-			wantSummary := v1alpha1.HardeningSummary{Workloads: 2, Changed: 1, Skipped: 1, Findings: 1}
-			if wh.Status.Summary != wantSummary {
-				t.Errorf("summary = %+v, want %+v", wh.Status.Summary, wantSummary)
+			if gotAppliedAt := wh.Status.AppliedAt != nil && wh.Status.AppliedAt.Equal(&started); gotAppliedAt != tt.wantAppliedAt {
+				t.Errorf("appliedAt = %v, want it set: %v", wh.Status.AppliedAt, tt.wantAppliedAt)
+			}
+			if !slices.Equal(wh.Status.MissingNamespaces, tt.missing) {
+				t.Errorf("missingNamespaces = %v, want %v", wh.Status.MissingNamespaces, tt.missing)
+			}
+			if wh.Status.Summary != tt.wantSummary {
+				t.Errorf("summary = %+v, want %+v", wh.Status.Summary, tt.wantSummary)
 			}
 		})
+	}
+}
+
+// The Ready message names only the first failed workloads, so a big request cannot make it longer
+// than the API server accepts.
+func TestSetRolloutReadyNamesTheFirstFailures(t *testing.T) {
+	var failed []string
+	for i := range maxFailedNames + 2 {
+		failed = append(failed, fmt.Sprintf("Deployment shop/web-%02d", i))
+	}
+	wh := &v1alpha1.WorkloadHardening{}
+
+	setRolloutReady(wh, failed)
+
+	ready := meta.FindStatusCondition(wh.Status.Conditions, v1alpha1.ConditionReady)
+	if want := "Deployment shop/web-09, and 2 more; still rolling out: 0"; !strings.HasSuffix(ready.Message, want) {
+		t.Errorf("Ready message = %q, want it to end with %q", ready.Message, want)
 	}
 }
 
@@ -391,6 +483,28 @@ func reconcileOnce(t *testing.T, r *Reconciler, wh *v1alpha1.WorkloadHardening) 
 	return err
 }
 
+// reconcileResult runs one reconcile that must succeed and returns when it asks to run again.
+func reconcileResult(t *testing.T, r *Reconciler, wh *v1alpha1.WorkloadHardening) ctrl.Result {
+	t.Helper()
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(wh)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+// writeDeploymentStatus writes the status the Deployment controller would, for the deployment's
+// current generation. envtest runs no Deployment controller.
+func writeDeploymentStatus(t *testing.T, d *appsv1.Deployment, status appsv1.DeploymentStatus) {
+	t.Helper()
+	got := getDeployment(t, d)
+	status.ObservedGeneration = got.Generation
+	got.Status = status
+	if err := k8sClient.Status().Update(t.Context(), got); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func getDeployment(t *testing.T, d *appsv1.Deployment) *appsv1.Deployment {
 	t.Helper()
 	var got appsv1.Deployment
@@ -400,17 +514,17 @@ func getDeployment(t *testing.T, d *appsv1.Deployment) *appsv1.Deployment {
 	return &got
 }
 
-// expectReady checks that Ready is True with the reason, and that the run is recorded for the
-// current generation. It returns the status.
-func expectReady(t *testing.T, wh *v1alpha1.WorkloadHardening, reason string) v1alpha1.WorkloadHardeningStatus {
+// expectReady checks the Ready condition, and that the run is recorded for the current generation.
+// It returns the status.
+func expectReady(t *testing.T, wh *v1alpha1.WorkloadHardening, status metav1.ConditionStatus, reason string) v1alpha1.WorkloadHardeningStatus {
 	t.Helper()
 	var got v1alpha1.WorkloadHardening
 	if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(wh), &got); err != nil {
 		t.Fatal(err)
 	}
 	ready := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReady)
-	if ready == nil || ready.Status != metav1.ConditionTrue || ready.Reason != reason {
-		t.Errorf("Ready condition = %+v, want True with reason %s", ready, reason)
+	if ready == nil || ready.Status != status || ready.Reason != reason {
+		t.Errorf("Ready condition = %+v, want status %s and reason %s", ready, status, reason)
 	}
 	if got.Status.ObservedGeneration != got.Generation {
 		t.Errorf("status.observedGeneration = %d, want %d", got.Status.ObservedGeneration, got.Generation)
