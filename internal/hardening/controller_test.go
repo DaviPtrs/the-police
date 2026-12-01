@@ -485,7 +485,7 @@ func TestHardenReportsWorkloadChangedSinceRead(t *testing.T) {
 	wh := &v1alpha1.WorkloadHardening{ObjectMeta: metav1.ObjectMeta{Name: "changed"}, Spec: v1alpha1.WorkloadHardeningSpec{Mode: v1alpha1.ModeSafe, DryRun: ptr.To(false)}}
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "changed"}}
 	w := workload{Object: read, kind: "Deployment", selector: read.Spec.Selector, spec: read.Spec.Template.Spec}
-	result, err := r.harden(t.Context(), wh, namespace, w)
+	result, err := r.harden(t.Context(), wh, namespace, w, defaults)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -634,6 +634,30 @@ func TestReconcileTrustsPodsOnlyAfterRollout(t *testing.T) {
 	}
 	if slices.ContainsFunc(result.Changes, func(c string) bool { return strings.Contains(c, "runAsUser") }) {
 		t.Errorf("changes = %v, want no runAsUser taken from pods of an older template", result.Changes)
+	}
+}
+
+// A LimitRange gives the pods of its namespace their requests. A default request from the operator
+// would replace a larger one, or break the LimitRange's bounds so that the pods would not start.
+func TestReconcileLeavesResourcesToLimitRange(t *testing.T) {
+	r := newReconciler()
+	createNamespace(t, "limit-range")
+	create(t, &corev1.LimitRange{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "limit-range", Name: "defaults"},
+		Spec:       corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{Type: corev1.LimitTypeContainer, DefaultRequest: defaults}}},
+	})
+	create(t, newDeployment("limit-range", "web", corev1.Container{Name: "app", Image: "app"}))
+	wh := createHardening(t, "limit-range", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"limit-range"}})
+
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+
+	result := expectReady(t, wh, metav1.ConditionTrue, v1alpha1.ReasonPreviewed).Workloads[0]
+	for _, line := range slices.Concat(result.Changes, result.Findings) {
+		if strings.Contains(line, "resources.") {
+			t.Errorf("status has %q, want the resources left to the LimitRange", line)
+		}
 	}
 }
 

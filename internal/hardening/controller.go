@@ -51,6 +51,7 @@ type workload struct {
 // +kubebuilder:rbac:groups=the-police.io,resources=workloadhardenings,verbs=get;list;watch
 // +kubebuilder:rbac:groups=the-police.io,resources=workloadhardenings/status,verbs=patch
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
+// +kubebuilder:rbac:groups="",resources=limitranges,verbs=list
 // +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets;daemonsets,verbs=get;list;patch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
 
@@ -139,6 +140,17 @@ func (r *Reconciler) run(ctx context.Context, wh *v1alpha1.WorkloadHardening) ([
 			// An undo only touches what this request hardened, which carries its label.
 			options = append(options, client.MatchingLabels{hardenedByLabel: wh.Name})
 		}
+		defaults := r.Config.Hardening.DefaultRequests
+		var limitRanges corev1.LimitRangeList
+		if err := r.Reader.List(ctx, &limitRanges, client.InNamespace(name)); err != nil {
+			errs = append(errs, fmt.Errorf("listing limit ranges in %s: %w", name, err))
+			continue
+		}
+		if len(limitRanges.Items) > 0 {
+			// A LimitRange gives the pods their defaults and bounds; a default of ours could replace
+			// a larger request or break a bound, and then the pods would not start.
+			defaults = nil
+		}
 		workloads, err := r.listWorkloads(ctx, name, options...)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("listing workloads in %s: %w", name, err))
@@ -149,7 +161,7 @@ func (r *Reconciler) run(ctx context.Context, wh *v1alpha1.WorkloadHardening) ([
 			if wh.Spec.Undo {
 				result, err = r.undo(ctx, wh, &namespace, w)
 			} else {
-				result, err = r.harden(ctx, wh, &namespace, w)
+				result, err = r.harden(ctx, wh, &namespace, w, defaults)
 			}
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s %s/%s: %w", w.kind, name, w.GetName(), err))
@@ -189,7 +201,8 @@ func (r *Reconciler) listWorkloads(ctx context.Context, namespace string, option
 }
 
 // harden plans one workload and applies the plan, or previews it with a dry run of the same apply.
-func (r *Reconciler) harden(ctx context.Context, wh *v1alpha1.WorkloadHardening, namespace *corev1.Namespace, w workload) (v1alpha1.WorkloadResult, error) {
+// defaults are the requests given to containers with none; nil leaves the resources alone.
+func (r *Reconciler) harden(ctx context.Context, wh *v1alpha1.WorkloadHardening, namespace *corev1.Namespace, w workload, defaults corev1.ResourceList) (v1alpha1.WorkloadResult, error) {
 	result := v1alpha1.WorkloadResult{Kind: w.kind, Namespace: w.GetNamespace(), Name: w.GetName()}
 	logger := log.FromContext(ctx).WithValues("workload", fmt.Sprintf("%s %s/%s", w.kind, w.GetNamespace(), w.GetName()))
 	if reason := skipReason(r.Config, namespace, w); reason != "" {
@@ -208,7 +221,7 @@ func (r *Reconciler) harden(ctx context.Context, wh *v1alpha1.WorkloadHardening,
 		}
 		identities = observedIdentities(pods)
 	}
-	plan := planPodSpec(w.spec, identities, wh.Spec.Mode, r.Config.Hardening.DefaultRequests)
+	plan := planPodSpec(w.spec, identities, wh.Spec.Mode, defaults)
 	logger.V(1).Info("Planned", "changes", len(plan.Changes), "findings", len(plan.Findings))
 	for _, finding := range plan.Findings {
 		hardeningFindings.WithLabelValues(wh.Name, w.GetNamespace(), finding.Code).Inc()

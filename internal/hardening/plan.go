@@ -368,8 +368,12 @@ func (p *containerPlanner) capabilities() *corev1.Capabilities {
 
 // planRequests fills missing cpu and memory requests. A resource with a limit but no request is
 // left alone: the API server copies the limit into the request, and a default could exceed the
-// limit or change the pod's QoS class. Limits are only reported.
+// limit or change the pod's QoS class. Limits are only reported. Without defaults, as in a namespace
+// with a LimitRange, which sets the resources itself, nothing is set or reported.
 func (p *containerPlanner) planRequests(resources corev1.ResourceRequirements, defaults corev1.ResourceList) {
+	if defaults == nil {
+		return
+	}
 	noLimit := map[corev1.ResourceName]string{corev1.ResourceCPU: "NoCPULimit", corev1.ResourceMemory: "NoMemoryLimit"}
 	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
 		_, hasRequest := resources.Requests[name]

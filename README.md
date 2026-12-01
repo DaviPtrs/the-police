@@ -149,7 +149,9 @@ DaemonSets in the namespaces, the operator sets what is missing:
   and `128Mi` fit on any node and take the pod out of the BestEffort class, whose pods are the first
   evicted when a node runs short of memory. They are a floor, not a sizing. A container that has a
   limit but no request is left alone: Kubernetes already uses the limit as the request, and a default
-  could be higher than the limit.
+  could be higher than the limit. In a namespace with a LimitRange, resources are left to it: it
+  already gives the pods their requests, and a default could replace a larger one or break its
+  bounds, so that the pods would not start.
 - **Workload types**: Deployments, StatefulSets and DaemonSets, which roll out a template change by
   themselves. Jobs, CronJobs and pods without a controller are not changed.
 - **Preview**: `dryRun` is true unless set to false. The preview sends the same server-side apply as a

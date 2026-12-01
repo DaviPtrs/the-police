@@ -7,6 +7,12 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - limitranges
+  verbs:
+  - list
+- apiGroups:
+  - ""
+  resources:
   - namespaces
   verbs:
   - get
