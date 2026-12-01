@@ -71,10 +71,12 @@ build:
 load: build
 	$(KIND) load docker-image $(IMAGE) $(CHATTER_IMAGE) --name the-police
 
-# The namespace enforces the restricted Pod Security Standard, which the operator pod meets. The
-# image tag never changes, so the restart makes the pod pick up the image just loaded.
+# Helm installs the CRDs in crds/ only on the first install, so deploy applies them itself. The
+# namespace enforces the restricted Pod Security Standard, which the operator pod meets. The image
+# tag never changes, so the restart makes the pod pick up the image just loaded.
 .PHONY: deploy
 deploy: load
+	kubectl --context $(KIND_CONTEXT) apply --server-side --force-conflicts -f charts/the-police/crds/
 	kubectl --context $(KIND_CONTEXT) create namespace $(NAMESPACE) --dry-run=client -o yaml | kubectl --context $(KIND_CONTEXT) apply -f -
 	kubectl --context $(KIND_CONTEXT) label namespace $(NAMESPACE) pod-security.kubernetes.io/enforce=restricted --overwrite
 	$(HELM) upgrade --install the-police charts/the-police --kube-context $(KIND_CONTEXT) --namespace $(NAMESPACE) --wait --timeout 3m
