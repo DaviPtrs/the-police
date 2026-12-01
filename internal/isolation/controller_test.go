@@ -373,8 +373,6 @@ func TestReconcileWarnsAboutNodePorts(t *testing.T) {
 	}
 }
 
-// newReconciler returns a Reconciler whose enforcer is a DaemonSet scheduled on two nodes, with the
-// agent available on availableNodes of them.
 // A side in a namespace that does not exist, as after a typo, selects no pods. In an incident, an
 // isolation that said Enforced then would hide that the traffic still flows.
 func TestReconcileReportsMissingNamespace(t *testing.T) {
@@ -394,6 +392,8 @@ func TestReconcileReportsMissingNamespace(t *testing.T) {
 	}
 }
 
+// newReconciler returns a Reconciler whose enforcer is a DaemonSet scheduled on two nodes, with the
+// agent available on availableNodes of them.
 func newReconciler(t *testing.T, name string, availableNodes int32) *Reconciler {
 	t.Helper()
 	match := map[string]string{"app": name}
