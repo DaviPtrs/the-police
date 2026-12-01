@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# End-to-end checks of NetworkIsolation on the kind cluster, against the operator that make deploy
-# installs. Probes run inside the pods with agnhost connect. A probe expected to be blocked gets one
-# 3s try and one expected to be open gets up to three, so a slow start cannot pass for either result.
-# KEEP=1 leaves the workloads in place for debugging.
+# End-to-end checks of NetworkIsolation and WorkloadHardening on the kind cluster, against the
+# operator that make deploy installs. Probes run inside the pods with agnhost connect. A probe
+# expected to be blocked gets one 3s try and one expected to be open gets up to three, so a slow
+# start cannot pass for either result. KEEP=1 leaves the workloads in place for debugging.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -64,10 +64,11 @@ until_talker_steady() {
   return 1
 }
 
+# expect_reason waits for the Ready reason of a resource, such as netiso/e2e-ab or harden/x.
 expect_reason() {
   local got
-  if ! $K wait "netiso/$1" --for=jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'="$2" --timeout=90s >/dev/null 2>&1; then
-    got=$($K get "netiso/$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}')
+  if ! $K wait "$1" --for=jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'="$2" --timeout=90s >/dev/null 2>&1; then
+    got=$($K get "$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}')
   else
     got=$2
   fi
@@ -113,6 +114,8 @@ cleanup() {
   $K delete netiso e2e-ab e2e-stream --ignore-not-found >/dev/null 2>&1 || true
   $K -n e2e-b delete networkpolicy allow-a --ignore-not-found >/dev/null 2>&1 || true
   $K delete -f ../examples/isolation.yaml --ignore-not-found >/dev/null 2>&1 || true
+  $K delete -f ../examples/hardening.yaml --ignore-not-found >/dev/null 2>&1 || true
+  $K delete -f ../examples/hardening-targets.yaml --ignore-not-found --wait=false >/dev/null 2>&1 || true
   $K delete -f ../examples/tenants.yaml --ignore-not-found --wait=false >/dev/null 2>&1 || true
   if [ "${KEEP:-}" != 1 ]; then
     $K delete -f e2e-workloads.yaml --ignore-not-found --wait=false >/dev/null 2>&1 || true
@@ -148,7 +151,7 @@ if ! until_talker_steady; then
   exit 1
 fi
 isolate e2e-stream talker listener
-expect_reason e2e-stream Enforced
+expect_reason netiso/e2e-stream Enforced
 survived=true
 for _ in $(seq 5); do
   sleep 1
@@ -171,7 +174,7 @@ $K delete netiso e2e-stream >/dev/null
 
 echo "=== isolation of a and b"
 isolate e2e-ab a b
-expect_reason e2e-ab Enforced
+expect_reason netiso/e2e-ab Enforced
 if ! until_state blocked e2e-a "$A" tcp "$B_FAR_IP:8080"; then
   echo "a still reaches b while the isolation is Enforced: is the agent running, with nfqueue in the node kernel?"
   exit 1
@@ -212,11 +215,11 @@ $K -n e2e-b delete networkpolicy allow-a >/dev/null
 echo "=== the isolation is not Ready while the agent is down"
 $K -n kube-system patch ds kube-network-policies --type=json \
   -p '[{"op":"add","path":"/spec/template/spec/nodeSelector/e2e","value":"no-node"}]' >/dev/null
-expect_reason e2e-ab EnforcerUnavailable
+expect_reason netiso/e2e-ab EnforcerUnavailable
 $K -n kube-system patch ds kube-network-policies --type=json \
   -p '[{"op":"remove","path":"/spec/template/spec/nodeSelector/e2e"}]' >/dev/null
 $K -n kube-system rollout status ds/kube-network-policies --timeout=180s >/dev/null
-expect_reason e2e-ab Enforced
+expect_reason netiso/e2e-ab Enforced
 
 # Checked before the failover below, while the pod that evicted pods and recorded events still runs:
 # a denied event is only a log line, so no probe would notice it.
@@ -250,13 +253,13 @@ check "lease held by another replica" "$took_over" true
 # The new leader reconciles this change.
 echo "=== enabled=false restores every path"
 $K patch netiso e2e-ab --type=merge -p '{"spec":{"enabled":false}}' >/dev/null
-expect_reason e2e-ab Disabled
+expect_reason netiso/e2e-ab Disabled
 until_state open e2e-a "$A" tcp "$B_FAR_IP:8080" || true
 matrix open
 
 echo "=== deleting the isolation with the operator stopped still restores the traffic"
 $K patch netiso e2e-ab --type=merge -p '{"spec":{"enabled":true}}' >/dev/null
-expect_reason e2e-ab Enforced
+expect_reason netiso/e2e-ab Enforced
 until_state blocked e2e-a "$A" tcp "$B_FAR_IP:8080" || true
 # shellcheck disable=SC2086 # OPERATOR holds the namespace flag and the deployment.
 $K scale $OPERATOR --replicas=0 >/dev/null
@@ -276,7 +279,38 @@ for d in tenant-a/gateway tenant-b/dashboard tenant-b/other tenant-c/client; do
   $K -n "${d%/*}" rollout status "deployment/${d#*/}" --timeout=120s >/dev/null
 done
 $K apply -f ../examples/isolation.yaml >/dev/null
-expect_reason gateway-dashboard Enforced
+expect_reason netiso/gateway-dashboard Enforced
+
+# security_field prints a securityContext field of the first container of a hardening-demo
+# deployment: security_field deployment field.
+security_field() { $K -n hardening-demo get deployment "$1" -o jsonpath="{.spec.template.spec.containers[0].securityContext.$2}"; }
+
+echo "=== hardening: a preview lists the changes and makes none"
+$K apply -f ../examples/hardening-targets.yaml >/dev/null
+for d in nginx nginx-unprivileged agnhost chatter; do
+  $K -n hardening-demo rollout status "deployment/$d" --timeout=180s >/dev/null
+done
+generations=$($K -n hardening-demo get deployments -o jsonpath='{.items[*].metadata.generation}')
+$K apply -f ../examples/hardening.yaml >/dev/null
+expect_reason harden/hardening-demo Previewed
+check "workloads the preview would change" "$($K get harden hardening-demo -o jsonpath='{.status.summary.changed}')" 4
+check "deployment generations after the preview" "$($K -n hardening-demo get deployments -o jsonpath='{.items[*].metadata.generation}')" "$generations"
+
+echo "=== hardening: Safe mode requires non-root only where the pods already run as non-root"
+$K patch harden hardening-demo --type=merge -p '{"spec":{"dryRun":false}}' >/dev/null
+# Applied comes only once every rollout finished, so every hardened pod started.
+expect_reason harden/hardening-demo Applied
+for d in nginx-unprivileged=101 chatter=65532; do
+  check "${d%=*} runAsNonRoot" "$(security_field "${d%=*}" runAsNonRoot)" true
+  check "${d%=*} runAsUser, the user its pods ran as" "$(security_field "${d%=*}" runAsUser)" "${d#*=}"
+done
+for d in nginx agnhost; do
+  check "$d runAsNonRoot, left unset since its pods run as root" "$(security_field "$d" runAsNonRoot)" ""
+  check "$d seccomp profile" "$(security_field "$d" seccompProfile.type)" RuntimeDefault
+  findings=$($K get harden hardening-demo -o jsonpath="{.status.workloads[?(@.name==\"$d\")].findings}")
+  check "$d RunsAsRoot findings" "$(grep -c RunsAsRoot <<<"$findings" || true)" 1
+done
+check "deployments labeled hardened-by" "$($K -n hardening-demo get deployments -l the-police.io/hardened-by=hardening-demo -o name | wc -l | tr -d ' ')" 4
 
 echo
 if [ "$failures" -gt 0 ]; then

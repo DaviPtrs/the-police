@@ -45,7 +45,8 @@ lint:
 # gitleaks and trivy config read the repo with no network; safe.directory is needed because the
 # mounted repo belongs to another user. Offline, trivy config uses the checks built into its pinned
 # version and logs that it falls back to them. The agent manifest is skipped: it is upstream, and
-# hostNetwork and privileged are what it needs to program each node.
+# hostNetwork and privileged are what it needs to program each node. The hardening targets are
+# skipped too: they are insecure on purpose, as what the hardening demo fixes.
 .PHONY: security
 security: build
 	go mod verify
@@ -54,7 +55,8 @@ security: build
 		-e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
 		$(GITLEAKS) git /repo --redact --no-banner
 	docker run --rm --network none -v "$(CURDIR):/repo:ro" $(TRIVY) config --skip-check-update \
-		--skip-files hack/kube-network-policies.yaml --exit-code 1 --severity HIGH,CRITICAL /repo
+		--skip-files hack/kube-network-policies.yaml --skip-files examples/hardening-targets.yaml \
+		--exit-code 1 --severity HIGH,CRITICAL /repo
 	./hack/scan-image.sh $(IMAGE) $(GRYPE) $(TRIVY)
 	./hack/scan-image.sh $(CHATTER_IMAGE) $(GRYPE) $(TRIVY)
 

@@ -1,0 +1,93 @@
+# Targets for examples/hardening.yaml: four workloads with no securityContext and no resources. Two
+# run as root: nginx, whose master process switches its workers to the nginx user, and agnhost. Two
+# run as non-root: nginx-unprivileged as UID 101 and chatter as UID 65532. The file is insecure on
+# purpose, so make security leaves it out of the config scan.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hardening-demo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx
+  namespace: hardening-demo
+spec:
+  selector:
+    matchLabels:
+      app: nginx
+  template:
+    metadata:
+      labels:
+        app: nginx
+    spec:
+      containers:
+        - name: nginx
+          image: docker.io/library/nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+          ports:
+            - containerPort: 80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx-unprivileged
+  namespace: hardening-demo
+spec:
+  selector:
+    matchLabels:
+      app: nginx-unprivileged
+  template:
+    metadata:
+      labels:
+        app: nginx-unprivileged
+    spec:
+      containers:
+        - name: nginx
+          image: docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+          ports:
+            - containerPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agnhost
+  namespace: hardening-demo
+spec:
+  selector:
+    matchLabels:
+      app: agnhost
+  template:
+    metadata:
+      labels:
+        app: agnhost
+    spec:
+      containers:
+        - name: agnhost
+          image: registry.k8s.io/e2e-test-images/agnhost:2.67.0@sha256:dfdb3dcb0e7e6194b4df12ba3cfdd2ac77ec6260e9f966546ecee7ec2ce0b068
+          args: [netexec, --http-port=8080]
+          ports:
+            - containerPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chatter
+  namespace: hardening-demo
+spec:
+  selector:
+    matchLabels:
+      app: chatter
+  template:
+    metadata:
+      labels:
+        app: chatter
+    spec:
+      containers:
+        - name: chatter
+          image: the-police/chatter:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SELF
+              value: chatter.hardening-demo
+          ports:
+            - containerPort: 8080

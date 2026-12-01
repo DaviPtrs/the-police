@@ -1,0 +1,10 @@
+# Hardens the workloads of hardening-demo, from examples/hardening-targets.yaml. As it stands it only
+# previews: its status lists what would change. Set spec.dryRun to false to apply the changes.
+apiVersion: the-police.io/v1alpha1
+kind: WorkloadHardening
+metadata:
+  name: hardening-demo
+spec:
+  namespaces:
+    - hardening-demo
+  mode: Safe
