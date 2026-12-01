@@ -34,8 +34,10 @@ type NetworkIsolationSpec struct {
 	// +required
 	B WorkloadSelector `json:"b"`
 
-	// enabled turns the isolation off when false. Deleting the resource also turns it off. A pointer, so
-	// that a client that leaves it out gets the default, true, and a false it sets is kept.
+	// A pointer: a Go client that leaves it out sends nothing, so the API server defaults it to true,
+	// and a false it sets is kept.
+
+	// enabled turns the isolation off when false. Deleting the resource also turns it off.
 	// +optional
 	// +kubebuilder:default=true
 	Enabled *bool `json:"enabled,omitempty"`
