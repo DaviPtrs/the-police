@@ -46,11 +46,12 @@ type Reconciler struct {
 	Enforcer types.NamespacedName
 }
 
-// +kubebuilder:rbac:groups=the-police.io,resources=networkisolations,verbs=get;list;watch
+// Every read goes through the cache, which needs list and watch, not get.
+// +kubebuilder:rbac:groups=the-police.io,resources=networkisolations,verbs=list;watch
 // +kubebuilder:rbac:groups=the-police.io,resources=networkisolations/status,verbs=patch
 // +kubebuilder:rbac:groups=the-police.io,resources=networkisolations/finalizers,verbs=update
-// +kubebuilder:rbac:groups=policy.networking.k8s.io,resources=clusternetworkpolicies,verbs=get;list;watch;create;update;delete
-// +kubebuilder:rbac:groups=apps,resources=daemonsets,verbs=get;list;watch
+// +kubebuilder:rbac:groups=policy.networking.k8s.io,resources=clusternetworkpolicies,verbs=list;watch;create;update;delete
+// +kubebuilder:rbac:groups=apps,resources=daemonsets,verbs=list;watch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
 // +kubebuilder:rbac:groups="",resources=services,verbs=list;watch
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=list;watch

@@ -48,7 +48,8 @@ type workload struct {
 	spec     corev1.PodSpec
 }
 
-// +kubebuilder:rbac:groups=the-police.io,resources=workloadhardenings,verbs=get;list;watch
+// Reads through the cache need list and watch; get is only for reads straight from the API server.
+// +kubebuilder:rbac:groups=the-police.io,resources=workloadhardenings,verbs=list;watch
 // +kubebuilder:rbac:groups=the-police.io,resources=workloadhardenings/status,verbs=patch
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
 // +kubebuilder:rbac:groups="",resources=limitranges,verbs=list

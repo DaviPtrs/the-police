@@ -64,7 +64,6 @@ rules:
   verbs:
   - create
   - delete
-  - get
   - list
   - update
   - watch
@@ -74,7 +73,6 @@ rules:
   - networkisolations
   - workloadhardenings
   verbs:
-  - get
   - list
   - watch
 - apiGroups:
