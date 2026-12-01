@@ -82,6 +82,7 @@ type EvictionStatus struct {
 // +kubebuilder:printcolumn:name="Enabled",type=boolean,JSONPath=`.spec.enabled`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
+// +kubebuilder:printcolumn:name="Exposed",type=string,JSONPath=`.status.conditions[?(@.type=="Exposed")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // NetworkIsolation blocks all traffic between two workloads while it exists and is enabled.
@@ -119,6 +120,15 @@ const (
 	ReasonInvalidSpec         = "InvalidSpec"
 	ReasonApplyFailed         = "ApplyFailed"
 	ReasonEvictionPending     = "EvictionPending"
+)
+
+// Condition type and reasons that warn when NodePort or LoadBalancer Services expose isolated pods:
+// traffic through a node port comes from the node, which the isolation does not cover.
+const (
+	ConditionExposed = "Exposed"
+
+	ReasonNodePortService   = "NodePortService"
+	ReasonNoNodePortService = "NoNodePortService"
 )
 
 func init() {

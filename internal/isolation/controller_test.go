@@ -214,6 +214,68 @@ func TestReconcileEvictsOncePerGeneration(t *testing.T) {
 	}
 }
 
+// Traffic through a node port reaches a pod from the node, not from the other side's pod, so the
+// isolation cannot cover it. Exposed names each NodePort or LoadBalancer Service that selects
+// isolated pods, and only those.
+func TestReconcileWarnsAboutNodePorts(t *testing.T) {
+	r := newReconciler(t, "nodeports", 2)
+	createNamespace(t, "nodeports")
+	spec := tenantSpec()
+	spec.B.Namespace = "nodeports"
+	iso := createIsolation(t, "nodeports", spec)
+	createRunningPod(t, "nodeports", "dashboard", map[string]string{"app": "dashboard"})
+	exposing := createService(t, "nodeports", "dashboard-nodeport", corev1.ServiceTypeNodePort, "dashboard")
+	balancer := createService(t, "nodeports", "dashboard-lb", corev1.ServiceTypeLoadBalancer, "dashboard")
+	createService(t, "nodeports", "dashboard-internal", corev1.ServiceTypeClusterIP, "dashboard")
+	createService(t, "nodeports", "other-nodeport", corev1.ServiceTypeNodePort, "other")
+	// With no selector, it sends to endpoints set by hand, not to the isolated pods.
+	createService(t, "nodeports", "external-nodeport", corev1.ServiceTypeNodePort, "")
+
+	if err := reconcileOnce(t, r, iso); err != nil {
+		t.Fatal(err)
+	}
+	exposed := exposedCondition(t, iso)
+	want := "the isolated pods are reachable through the node ports of Service nodeports/dashboard-lb (LoadBalancer), " +
+		"Service nodeports/dashboard-nodeport (NodePort); " +
+		"traffic through a node port comes from the node, which the isolation does not cover"
+	if exposed.Status != metav1.ConditionTrue || exposed.Message != want {
+		t.Errorf("Exposed = %s %q, want True %q", exposed.Status, exposed.Message, want)
+	}
+
+	// Without the LoadBalancer, and as a ClusterIP Service, the other opens no node port any more.
+	if err := k8sClient.Delete(t.Context(), balancer); err != nil {
+		t.Fatal(err)
+	}
+	exposing.Spec.Type = corev1.ServiceTypeClusterIP
+	exposing.Spec.Ports[0].NodePort = 0
+	if err := k8sClient.Update(t.Context(), exposing); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileOnce(t, r, iso); err != nil {
+		t.Fatal(err)
+	}
+	if exposed := exposedCondition(t, iso); exposed.Status != metav1.ConditionFalse {
+		t.Errorf("Exposed = %s %q, want False", exposed.Status, exposed.Message)
+	}
+
+	// A disabled isolation isolates nothing, so it warns about nothing.
+	base := iso.DeepCopy()
+	iso.Spec.Enabled = false
+	if err := k8sClient.Patch(t.Context(), iso, client.MergeFrom(base)); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileOnce(t, r, iso); err != nil {
+		t.Fatal(err)
+	}
+	var disabled v1alpha1.NetworkIsolation
+	if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(iso), &disabled); err != nil {
+		t.Fatal(err)
+	}
+	if exposed := meta.FindStatusCondition(disabled.Status.Conditions, v1alpha1.ConditionExposed); exposed != nil {
+		t.Errorf("Exposed = %+v on a disabled isolation, want none", exposed)
+	}
+}
+
 // A deleted isolation stops being reported, or its last value would look like a live one forever.
 func TestReconcileForgetsDeletedIsolation(t *testing.T) {
 	r := newReconciler(t, "forgets", 2)
@@ -465,4 +527,37 @@ func metricValue(t *testing.T, m prometheus.Metric) float64 {
 		return out.Gauge.GetValue()
 	}
 	return out.Counter.GetValue()
+}
+
+// createService creates a Service that selects the pods labeled app=<app>, or none when app is "".
+func createService(t *testing.T, namespace, name string, serviceType corev1.ServiceType, app string) *corev1.Service {
+	t.Helper()
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Spec: corev1.ServiceSpec{
+			Type:     serviceType,
+			Selector: map[string]string{"app": app},
+			Ports:    []corev1.ServicePort{{Port: 8080}},
+		},
+	}
+	if app == "" {
+		service.Spec.Selector = nil
+	}
+	if err := k8sClient.Create(t.Context(), service); err != nil {
+		t.Fatal(err)
+	}
+	return service
+}
+
+func exposedCondition(t *testing.T, iso *v1alpha1.NetworkIsolation) *metav1.Condition {
+	t.Helper()
+	var got v1alpha1.NetworkIsolation
+	if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(iso), &got); err != nil {
+		t.Fatal(err)
+	}
+	exposed := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionExposed)
+	if exposed == nil {
+		t.Fatal("the isolation has no Exposed condition")
+	}
+	return exposed
 }

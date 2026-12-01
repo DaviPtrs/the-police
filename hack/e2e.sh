@@ -189,8 +189,30 @@ $K delete "$CNP/the-police-e2e-ab-a" >/dev/null
 if $K wait "$CNP/the-police-e2e-ab-a" --for=create --timeout=30s >/dev/null 2>&1; then got=restored; else got=missing; fi
 check "the-police-e2e-ab-a" "$got" restored
 
-echo "=== known limit: a NodePort reached through another node is not isolated"
+echo "=== known limit: a NodePort reached through another node is not isolated, and the status says so"
 expect open "a -> b, NodePort via the control-plane node" e2e-a "$A" tcp "$CP_IP:30081"
+check "e2e-ab Exposed" "$($K get netiso e2e-ab -o jsonpath='{.status.conditions[?(@.type=="Exposed")].status}')" True
+# A node port opened after the isolation shows up too: the operator watches Services.
+$K apply -f - >/dev/null <<'EOF'
+apiVersion: v1
+kind: Service
+metadata:
+  name: a-nodeport
+  namespace: e2e-a
+spec:
+  type: NodePort
+  selector:
+    app: a
+  ports:
+    - port: 8080
+EOF
+warned=false
+for _ in $(seq 30); do
+  if $K get netiso e2e-ab -o jsonpath='{.status.conditions[?(@.type=="Exposed")].message}' | grep -q 'e2e-a/a-nodeport'; then warned=true; break; fi
+  sleep 1
+done
+check "a NodePort Service created after the isolation is reported" "$warned" true
+$K -n e2e-a delete service a-nodeport >/dev/null
 
 echo "=== the isolation wins over a tenant NetworkPolicy that allows a into b"
 $K apply -f - >/dev/null <<'EOF'

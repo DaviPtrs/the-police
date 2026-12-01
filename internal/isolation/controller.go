@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -42,6 +43,7 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=policy.networking.k8s.io,resources=clusternetworkpolicies,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=apps,resources=daemonsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
+// +kubebuilder:rbac:groups="",resources=services,verbs=list;watch
 // +kubebuilder:rbac:groups="",resources=pods/eviction,verbs=create
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
@@ -91,6 +93,7 @@ func (r *Reconciler) enforce(ctx context.Context, iso *v1alpha1.NetworkIsolation
 			return ctrl.Result{}, err
 		}
 		setReady(iso, metav1.ConditionFalse, v1alpha1.ReasonDisabled, "spec.enabled is false, the policies are deleted")
+		meta.RemoveStatusCondition(&iso.Status.Conditions, v1alpha1.ConditionExposed)
 		return ctrl.Result{}, nil
 	}
 
@@ -111,6 +114,12 @@ func (r *Reconciler) enforce(ctx context.Context, iso *v1alpha1.NetworkIsolation
 		setReady(iso, metav1.ConditionFalse, v1alpha1.ReasonApplyFailed, err.Error())
 		return ctrl.Result{}, err
 	}
+
+	exposing, err := r.nodePortExposure(ctx, iso)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	setExposed(iso, exposing)
 
 	available, err := r.enforcerAvailable(ctx)
 	if err != nil {
@@ -230,8 +239,9 @@ func (r *Reconciler) patchStatus(ctx context.Context, base, iso *v1alpha1.Networ
 }
 
 // SetupWithManager registers the controller. It reconciles an isolation when its spec changes, when
-// one of its policies changes (so a deleted or edited policy is restored), and when the enforcer
-// DaemonSet changes (so Ready follows the agent).
+// one of its policies changes (so a deleted or edited policy is restored), when the enforcer
+// DaemonSet changes (so Ready follows the agent), and when a Service in one of its namespaces changes
+// (so Exposed follows node ports opened later).
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	isEnforcer := predicate.NewPredicateFuncs(func(obj client.Object) bool {
 		return obj.GetNamespace() == r.Enforcer.Namespace && obj.GetName() == r.Enforcer.Name
@@ -241,6 +251,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&v1alpha1.NetworkIsolation{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&policyv1beta1.ClusterNetworkPolicy{}).
 		Watches(&appsv1.DaemonSet{}, handler.EnqueueRequestsFromMapFunc(r.allIsolations), builder.WithPredicates(isEnforcer)).
+		Watches(&corev1.Service{}, handler.EnqueueRequestsFromMapFunc(r.isolationsIn)).
 		Complete(r)
 }
 
