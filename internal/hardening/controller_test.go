@@ -96,6 +96,49 @@ func TestReconcileApplySetsFieldsWithOwner(t *testing.T) {
 	expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRollingOut)
 }
 
+// StatefulSets and DaemonSets are read and applied through their own types, like Deployments.
+func TestReconcileHardensStatefulSetsAndDaemonSets(t *testing.T) {
+	r := newReconciler()
+	createNamespace(t, "kinds")
+	match := map[string]string{"app": "kinds"}
+	template := corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{Labels: match},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "app"}}},
+	}
+	statefulSet := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "kinds", Name: "db"},
+		Spec:       appsv1.StatefulSetSpec{Selector: &metav1.LabelSelector{MatchLabels: match}, Template: template},
+	}
+	daemonSet := &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "kinds", Name: "agent"},
+		Spec:       appsv1.DaemonSetSpec{Selector: &metav1.LabelSelector{MatchLabels: match}, Template: template},
+	}
+	create(t, statefulSet)
+	create(t, daemonSet)
+	wh := createHardening(t, "kinds", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"kinds"}, DryRun: ptr.To(false)})
+
+	if err := reconcileOnce(t, r, wh); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, obj := range []client.Object{statefulSet, daemonSet} {
+		if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(obj), obj); err != nil {
+			t.Fatal(err)
+		}
+		if !appliedByOperator(obj) || obj.GetLabels()[hardenedByLabel] != "kinds" {
+			t.Errorf("%T %s has no apply by %s, or no %s label", obj, obj.GetName(), fieldOwner, hardenedByLabel)
+		}
+	}
+	for kind, spec := range map[string]corev1.PodSpec{"StatefulSet": statefulSet.Spec.Template.Spec, "DaemonSet": daemonSet.Spec.Template.Spec} {
+		if security := spec.Containers[0].SecurityContext; security == nil || security.SeccompProfile == nil {
+			t.Errorf("%s securityContext = %+v, want the seccomp profile set", kind, security)
+		}
+	}
+	if summary := expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRollingOut).Summary; summary.Changed != 2 {
+		t.Errorf("summary = %+v, want both workloads changed", summary)
+	}
+}
+
 // Skipped workloads are reported with their reason and left untouched.
 func TestReconcileSkipsProtectedOptOutGitOps(t *testing.T) {
 	r := newReconciler()
