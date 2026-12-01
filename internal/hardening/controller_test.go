@@ -581,6 +581,33 @@ func TestReconcileRetryFollowsEveryRollout(t *testing.T) {
 	}
 }
 
+// A rollout check that fails half way must not save its count. A count of zero would end the
+// tracking, and a rollout that breaks after that would never show.
+func TestReconcileKeepsTrackingAfterFailedList(t *testing.T) {
+	createNamespace(t, "tracking")
+	create(t, newDeployment("tracking", "web", corev1.Container{Name: "app", Image: "app"}))
+	wh := createHardening(t, "tracking", v1alpha1.WorkloadHardeningSpec{Namespaces: []string{"tracking"}, DryRun: ptr.To(false)})
+	r := newReconciler()
+	reconcileResult(t, r, wh)
+
+	r.Reader = interceptor.NewClient(k8sClient, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, deployments := list.(*appsv1.DeploymentList); deployments {
+				return errors.New("the server was unable to return a response in the time allotted")
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+	if err := reconcileOnce(t, r, wh); err == nil {
+		t.Fatal("the check succeeded, want the failed list to fail it")
+	}
+
+	status := expectReady(t, wh, metav1.ConditionFalse, v1alpha1.ReasonRollingOut)
+	if status.Summary.RollingOut != 1 {
+		t.Errorf("summary = %+v, want the rollout still counted", status.Summary)
+	}
+}
+
 func newReconciler() *Reconciler {
 	return &Reconciler{
 		Client: k8sClient,

@@ -89,7 +89,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	case wh.Status.Summary.RollingOut > 0:
 		logger.V(1).Info("Checking rollouts", "rollingOut", wh.Status.Summary.RollingOut)
-		err = r.trackRollouts(ctx, &wh)
+		// A count cut short is not saved: zero still rolling out would end the tracking.
+		if trackErr := r.trackRollouts(ctx, &wh); trackErr != nil {
+			return ctrl.Result{}, trackErr
+		}
 	default:
 		// One run per generation, like a Job: a restart of the operator must not harden again.
 		logger.V(1).Info("Nothing to do: this generation already ran", "generation", wh.Generation)
