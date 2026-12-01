@@ -81,7 +81,10 @@ spec:
 ### Decisions
 
 - **Pods that come and go**: the policies select pods by label, so a new pod of either side is
-  isolated from its first packet, and a pod that loses the label is free again. Nothing has to react.
+  isolated as soon as the agent learns its address, within about a second of its start, and a pod
+  that loses the label is free again. Nothing has to react.
+- **One namespace per side**, as in the brief's example. A tenant spread over several namespaces
+  takes one request per pair.
 - **Open connections**: the policies stop new connections, and a connection opened before the
   isolation keeps working until it closes. `evictExistingPods: true` on a side evicts the pods that
   were running, once per spec generation; their replacements start isolated. Evictions go through the
@@ -94,8 +97,9 @@ spec:
 - **Turning it off**: `enabled: false` deletes both policies. Deleting the request deletes them too,
   through the garbage collector, even with the operator stopped. The operator changes nothing else, so
   the previous connectivity comes back as it was.
-- **Ready means enforced**: `Ready` is `True` only when both policies are applied and the agent runs on
-  every node. On a node where the agent is down, nothing is enforced, so the request reports
+- **Ready**: `Ready` is `True` only when both policies are applied and the agent runs on every node.
+  It shows that the policies exist and the agent is there to enforce them, not that the agent has
+  loaded them. On a node where the agent is down, nothing is enforced, so the request reports
   `EnforcerUnavailable` instead of claiming otherwise. A policy deleted or edited by hand is restored.
   A side whose namespace does not exist, as after a typo, selects no pods: the request reports
   `NamespaceNotFound` and looks again every 30 seconds.
@@ -148,18 +152,19 @@ DaemonSets in the namespaces, the operator sets what is missing:
   `hostPort` and `runAsUser: 0`. A wrong limit gets a pod killed or throttled, and a read-only root file
   system breaks an app that writes to it, so these stay with the workload's owner.
 - **Requests**: a container with no cpu or memory request gets the default, set in the chart. `100m`
-  and `128Mi` fit on any node and take the pod out of the BestEffort class, whose pods are the first
-  evicted when a node runs short of memory. They are a floor, not a sizing. A container that has a
-  limit but no request is left alone: Kubernetes already uses the limit as the request, and a default
-  could be higher than the limit. In a namespace with a LimitRange, resources are left to it: it
-  already gives the pods their requests, and a default could replace a larger one or break its
-  bounds, so that the pods would not start.
+  and `128Mi` are small enough for almost any node, and take the pod out of the BestEffort class,
+  whose pods are the first evicted when a node runs short of memory. They are a floor, not a sizing.
+  A container that has a limit but no request is left alone: Kubernetes already uses the limit as the
+  request, and a default could be higher than the limit. In a namespace with a LimitRange, resources
+  are left to it: it already gives the pods their requests, and a default could replace a larger one
+  or break its bounds, so that the pods would not start.
 - **Workload types**: Deployments, StatefulSets and DaemonSets, which roll out a template change by
   themselves. Jobs, CronJobs and pods without a controller are not changed, nor Windows pods, which
   cannot take the Linux settings of the restricted profile.
 - **Preview**: `dryRun` is true unless set to false. The preview sends the same server-side apply as a
-  real run, as a dry run, so what it shows is what the API server would accept. The status lists, for
-  each workload, every change and every finding.
+  real run, as a dry run, so what it shows is what the API server would accept for the workload. Its
+  pods are checked by admission, such as Pod Security, only when they are created. The status lists,
+  for each workload, every change and every finding.
 - **Apply**: server-side apply with the field manager `the-police`, so each workload's `managedFields`
   show which fields the operator owns. The label `the-police.io/hardened-by` names the request:
   `kubectl get deploy,sts,ds -A -l the-police.io/hardened-by=<name>` lists everything one request
@@ -202,7 +207,7 @@ DaemonSets in the namespaces, the operator sets what is missing:
   such as which policies to write, which pods to evict and what to change on a container, are pure
   functions, tested on their own.
 - **High availability**: two replicas with leader election. When the leader shuts down, the standby
-  takes over within about a second; if the leader crashes, within 15 seconds. Readiness does not
+  takes over within a few seconds; if the leader crashes, within 15 seconds. Readiness does not
   depend on the lease: a new replica could never become ready while the old one leads, and a rollout
   of the operator would hang. The replicas spread over nodes, and a PodDisruptionBudget lets a node
   drain evict only one at a time.
@@ -239,7 +244,7 @@ The network options, with the tests behind them, are in [docs/network-isolation.
 |---|---|---|
 | Unit | Pure functions: the policies, which pods to evict, the hardening plan, skip rules, rollout state | `make test` |
 | envtest | Each reconciler against a real API server and etcd, with no controllers: server-side apply, dry runs, ownership, status | `make test` |
-| End to end | The whole operator on kind: every path between the two sides (pod address on the same and on another node, TCP, UDP, Service, headless Service), before, during and after an isolation; hardening, rollouts and undo on real workloads; leader failover | `make e2e` |
+| End to end | The whole operator on kind: every path between the two sides (pod address on the same and on another node, TCP, UDP, Service, headless Service), before, during and after an isolation; hardening, rollouts and undo on real Deployments; leader failover | `make e2e` |
 
 The demo app, `cmd/chatter`, has no unit tests: it only calls the other tenants in a loop, and the
 end-to-end suite runs it.
@@ -351,12 +356,21 @@ sum by (finding) (police_hardening_findings)
   it.
 - A PodDisruptionBudget the cluster has not processed yet, such as one created seconds before, can
   keep an eviction waiting for up to about 100 seconds. The operator handles four isolations at a
-  time, so the others wait only while four are held. In two rare states of a budget, the API refuses the eviction instead of asking to wait;
-  the operator then retries with a growing delay and does not report `EvictionPending`.
+  time, so the others wait only while four are held. In two rare states of a budget, the API refuses
+  the eviction instead of asking to wait; the operator then retries with a growing delay and does not
+  report `EvictionPending`.
 - Hardening changes a workload when asked, not afterwards: new and changed workloads stay as they are.
 - Safe mode can still break a workload. `allowPrivilegeEscalation: false` stops setuid binaries and
   file capabilities from granting privileges, and the default seccomp profile blocks a few rarely used
   system calls. The status reports a failed rollout, and undo takes the change back.
+- A StatefulSet stops its rollout at a hardened pod that never becomes ready. Undo puts the template
+  back, but that pod must then be deleted by hand, because the StatefulSet waits for it first
+  ([forced rollback](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#forced-rollback)).
+- Safe mode pins the user the pods run as. An image that later runs as another user keeps the pinned
+  one until an undo.
+- An owner who deploys with server-side apply, which Helm 4 does by default for new releases, cannot
+  remove or rename a hardened container: the operator's fields keep it, without an image, and the API
+  server refuses that. Undo the hardening first.
 - Argo CD's older way of tracking resources, by label, is not detected, so such workloads are
   hardened like any other. The opt-out label covers them.
 - An undo removes everything the operator set on a workload, including what an earlier request set,
@@ -429,4 +443,3 @@ controllers. The other half built the operator, the bonus items, the tests and t
   a controller, but asks for a service that behaves well over time and as pods come and go, which is
   what a controller does. I built one with controller-runtime; [How it is built](#how-it-is-built)
   says why.
-- **Namespaces per side.** The wording allows several; I read one per side, as in the example.
