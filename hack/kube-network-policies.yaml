@@ -1,6 +1,7 @@
 # Vendored from https://github.com/kubernetes-sigs/kube-network-policies install-cnp.yaml
-# tag v1.1.3 (commit d3fc697c1acaa0c8872c262ff3e04d8299eac6b3). Only change: the image, which the tag
-# still points at v1.1.2, is pinned to v1.1.3 by digest.
+# tag v1.1.3 (commit d3fc697c1acaa0c8872c262ff3e04d8299eac6b3). Changes: the image, which the tag still
+# points at v1.1.2, is pinned to v1.1.3 by digest; and the agent tolerates every taint, not only
+# NoSchedule, so no Linux node runs isolated pods without it.
 ---
 kind: ClusterRole
 apiVersion: rbac.authorization.k8s.io/v1
@@ -76,7 +77,6 @@ spec:
         kubernetes.io/os: linux
       tolerations:
       - operator: Exists
-        effect: NoSchedule
       serviceAccountName: kube-network-policies
       containers:
       - name: kube-network-policies
