@@ -85,7 +85,7 @@ func (r *Reconciler) evictSide(ctx context.Context, iso *v1alpha1.NetworkIsolati
 	}
 
 	if len(evicted)+len(held)+len(skipped) > 0 {
-		log.FromContext(ctx).Info("Evicted pods", "namespace", side.Namespace, "evicted", evicted, "held", held, "skipped", skipped)
+		log.FromContext(ctx).Info("Evicted pods", "podNamespace", side.Namespace, "evicted", evicted, "held", held, "skipped", skipped)
 
 		eventType := corev1.EventTypeNormal
 		if len(held) > 0 || len(skipped) > 0 {

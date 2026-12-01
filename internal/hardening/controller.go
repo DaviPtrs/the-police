@@ -66,9 +66,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	base := wh.DeepCopy()
 
+	logger := log.FromContext(ctx)
 	var err error
 	switch {
 	case wh.Status.ObservedGeneration != wh.Generation:
+		logger.V(1).Info("Running", "generation", wh.Generation, "mode", wh.Spec.Mode, "dryRun", ptr.Deref(wh.Spec.DryRun, true), "undo", wh.Spec.Undo)
 		started := metav1.Now().Rfc3339Copy()
 		results, missing, runErr := r.run(ctx, &wh)
 		setStatus(&wh, results, missing, runErr, started)
@@ -76,10 +78,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// already done get the same apply, which changes nothing.
 		err = runErr
 	case wh.Status.Summary.RollingOut > 0:
+		logger.V(1).Info("Checking rollouts", "rollingOut", wh.Status.Summary.RollingOut)
 		err = r.trackRollouts(ctx, &wh)
 	default:
 		// One run per generation, like a Job: a restart of the operator must not harden again.
+		logger.V(1).Info("Nothing to do: this generation already ran", "generation", wh.Generation)
 		return ctrl.Result{}, nil
+	}
+	// Errors are logged by controller-runtime; this records the decisions that are not errors.
+	if err == nil {
+		ready := meta.FindStatusCondition(wh.Status.Conditions, v1alpha1.ConditionReady)
+		logger.V(1).Info("Decided", "reason", ready.Reason, "message", ready.Message, "summary", wh.Status.Summary)
 	}
 
 	if patchErr := r.Status().Patch(ctx, &wh, client.MergeFrom(base)); patchErr != nil {
@@ -167,7 +176,9 @@ func (r *Reconciler) listWorkloads(ctx context.Context, namespace string, option
 // harden plans one workload and applies the plan, or previews it with a dry run of the same apply.
 func (r *Reconciler) harden(ctx context.Context, wh *v1alpha1.WorkloadHardening, namespace *corev1.Namespace, w workload) (v1alpha1.WorkloadResult, error) {
 	result := v1alpha1.WorkloadResult{Kind: w.kind, Namespace: w.GetNamespace(), Name: w.GetName()}
+	logger := log.FromContext(ctx).WithValues("workload", fmt.Sprintf("%s %s/%s", w.kind, w.GetNamespace(), w.GetName()))
 	if reason := skipReason(r.Config, namespace, w); reason != "" {
+		logger.V(1).Info("Skipped", "reason", reason)
 		result.Skipped = reason
 		return result, nil
 	}
@@ -177,6 +188,7 @@ func (r *Reconciler) harden(ctx context.Context, wh *v1alpha1.WorkloadHardening,
 		return result, err
 	}
 	plan := planPodSpec(w.spec, observedIdentities(pods), wh.Spec.Mode, r.Config.Hardening.DefaultRequests)
+	logger.V(1).Info("Planned", "changes", len(plan.Changes), "findings", len(plan.Findings))
 	result.Findings = asStrings(plan.Findings)
 	if len(plan.Changes) == 0 {
 		return result, nil
@@ -196,7 +208,7 @@ func (r *Reconciler) harden(ctx context.Context, wh *v1alpha1.WorkloadHardening,
 		return result, nil
 	}
 	if !ptr.Deref(wh.Spec.DryRun, true) {
-		log.FromContext(ctx).Info("Hardened workload", "kind", w.kind, "namespace", w.GetNamespace(), "name", w.GetName(), "changes", len(plan.Changes))
+		logger.Info("Hardened workload", "changes", len(plan.Changes))
 	}
 	result.Changes = asStrings(plan.Changes)
 	return result, nil
@@ -206,7 +218,9 @@ func (r *Reconciler) harden(ctx context.Context, wh *v1alpha1.WorkloadHardening,
 // RestrictedOverwrite replaced, or previews it with a dry run of the same apply.
 func (r *Reconciler) undo(ctx context.Context, wh *v1alpha1.WorkloadHardening, namespace *corev1.Namespace, w workload) (v1alpha1.WorkloadResult, error) {
 	result := v1alpha1.WorkloadResult{Kind: w.kind, Namespace: w.GetNamespace(), Name: w.GetName()}
+	logger := log.FromContext(ctx).WithValues("workload", fmt.Sprintf("%s %s/%s", w.kind, w.GetNamespace(), w.GetName()))
 	if reason := skipReason(r.Config, namespace, w); reason != "" {
+		logger.V(1).Info("Skipped", "reason", reason)
 		result.Skipped = reason
 		return result, nil
 	}
@@ -215,6 +229,7 @@ func (r *Reconciler) undo(ctx context.Context, wh *v1alpha1.WorkloadHardening, n
 	if err != nil {
 		return result, err
 	}
+	logger.V(1).Info("Planned undo", "changes", len(undone))
 	conflict, err := r.send(ctx, wh, apply, false)
 	if err != nil {
 		return result, err
@@ -224,7 +239,7 @@ func (r *Reconciler) undo(ctx context.Context, wh *v1alpha1.WorkloadHardening, n
 		return result, nil
 	}
 	if !ptr.Deref(wh.Spec.DryRun, true) {
-		log.FromContext(ctx).Info("Reverted hardening", "kind", w.kind, "namespace", w.GetNamespace(), "name", w.GetName(), "changes", len(undone))
+		logger.Info("Reverted hardening", "changes", len(undone))
 	}
 	result.Changes = undone
 	return result, nil

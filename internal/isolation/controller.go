@@ -59,6 +59,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	base := iso.DeepCopy()
 
 	result, enforceErr := r.enforce(ctx, &iso)
+	// Errors are logged by controller-runtime; this records the decisions that are not errors.
+	if enforceErr == nil {
+		ready := meta.FindStatusCondition(iso.Status.Conditions, v1alpha1.ConditionReady)
+		log.FromContext(ctx).V(1).Info("Decided", "ready", ready.Status, "reason", ready.Reason, "message", ready.Message, "requeueAfter", result.RequeueAfter)
+	}
 
 	// Only the status error is returned here: joined with a terminal error, it would never be retried.
 	if err := r.patchStatus(ctx, base, &iso); err != nil {
@@ -152,7 +157,7 @@ func (r *Reconciler) applyPolicies(ctx context.Context, iso *v1alpha1.NetworkIso
 			return fmt.Errorf("applying ClusterNetworkPolicy %s: %w", want.Name, err)
 		}
 		if result != controllerutil.OperationResultNone {
-			log.FromContext(ctx).Info("Applied ClusterNetworkPolicy", "name", want.Name, "operation", result)
+			log.FromContext(ctx).Info("Applied ClusterNetworkPolicy", "policy", want.Name, "operation", result)
 		}
 	}
 	return nil
@@ -168,7 +173,7 @@ func (r *Reconciler) deletePolicies(ctx context.Context, iso *v1alpha1.NetworkIs
 		if err != nil {
 			return fmt.Errorf("deleting ClusterNetworkPolicy %s: %w", policy.Name, err)
 		}
-		log.FromContext(ctx).Info("Deleted ClusterNetworkPolicy", "name", policy.Name)
+		log.FromContext(ctx).Info("Deleted ClusterNetworkPolicy", "policy", policy.Name)
 	}
 	return nil
 }
