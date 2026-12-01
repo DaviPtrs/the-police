@@ -179,7 +179,8 @@ DaemonSets in the namespaces, the operator sets what is missing:
   `pod-security.kubernetes.io/enforce: restricted`; or use a Kyverno policy.
 - **Never touched**: protected namespaces; namespaces and workloads labeled
   `the-police.io/skip-hardening: "true"`; workloads managed by Argo CD or Flux, whose fix belongs in
-  Git. The status says why each one was left alone.
+  Git; workloads another controller manages, such as a StatefulSet of the Prometheus Operator, which
+  would put its own template back. The status says why each one was left alone.
 - **Deleting a request changes no workload.** A NetworkIsolation is a lasting state: it owns its
   policies, and the garbage collector deletes them with it, which is what the user asked for. A
   WorkloadHardening is an action with a record, like a Job: deleting the record does not undo the
@@ -357,9 +358,6 @@ sum by (finding) (police_hardening_findings)
   system calls. The status reports a failed rollout, and undo takes the change back.
 - Argo CD's older way of tracking resources, by label, is not detected, so such workloads are
   hardened like any other. The opt-out label covers them.
-- A workload whose template another controller writes, such as a StatefulSet the Prometheus Operator
-  manages, is hardened like any other. That controller can put its template back: the pods roll out
-  twice and the status still says `Applied`. The opt-out label covers it.
 - An undo removes everything the operator set on a workload, including what an earlier request set,
   and only finds the workloads that this request was the last to harden. The rollout an undo starts
   is not followed.
@@ -390,8 +388,6 @@ sum by (finding) (police_hardening_findings)
 - Suggest limits from observed usage, for example from Vertical Pod Autoscaler recommendations.
 - Harden CronJobs.
 - Warn when a cluster-wide network policy from another tool could override the isolation.
-- Skip, or only report, workloads that another operator manages, since it would put its own settings
-  back.
 
 ## What I would do with more time (but more technical)
 

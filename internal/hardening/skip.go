@@ -17,11 +17,14 @@ const (
 )
 
 // skipReason says why hardening must leave a workload alone, or returns "" when it may harden it.
-// The first reason found wins: protected namespace, opt-out, GitOps, then a Windows pod. A workload from
-// Git is fixed in Git, since a live patch would drift from it. Argo CD's older label tracking is not
-// detected: its app.kubernetes.io/instance label is also set by every Helm chart. The API server
-// refuses the Linux settings on a Windows pod, so one such workload would fail every run.
+// The first reason found wins: protected namespace, opt-out, GitOps, another controller, then a Windows
+// pod. A workload from Git is fixed in Git, since a live patch would drift from it. Argo CD's older
+// label tracking is not detected: its app.kubernetes.io/instance label is also set by every Helm chart.
+// A workload that another controller, such as an operator, writes would get its template back on that
+// controller's next run. The API server refuses the Linux settings on a Windows pod, so one such
+// workload would fail every run.
 func skipReason(cfg config.Config, namespace *corev1.Namespace, workload metav1.Object, spec corev1.PodSpec) string {
+	owner := metav1.GetControllerOf(workload)
 	switch {
 	case cfg.IsProtected(namespace.Name):
 		return "protected namespace"
@@ -33,6 +36,8 @@ func skipReason(cfg config.Config, namespace *corev1.Namespace, workload metav1.
 		return "managed by Argo CD, change it in Git"
 	case workload.GetLabels()[fluxLabel] != "":
 		return "managed by Flux, change it in Git"
+	case owner != nil:
+		return "managed by " + owner.Kind + " " + owner.Name + ", change it there"
 	case spec.OS != nil && spec.OS.Name == corev1.Windows:
 		return "Windows pods cannot take the restricted profile's Linux settings"
 	default:
