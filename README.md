@@ -349,8 +349,8 @@ sum by (finding) (police_hardening_findings)
 - On a node where the agent is down, nothing is isolated. The request reports it, but cannot prevent
   it.
 - A PodDisruptionBudget the cluster has not processed yet, such as one created seconds before, can
-  keep the operator waiting on an eviction for up to about 100 seconds, and other isolations wait
-  meanwhile. In two rare states of a budget, the API refuses the eviction instead of asking to wait;
+  keep an eviction waiting for up to about 100 seconds. The operator handles four isolations at a
+  time, so the others wait only while four are held. In two rare states of a budget, the API refuses the eviction instead of asking to wait;
   the operator then retries with a growing delay and does not report `EvictionPending`.
 - Hardening changes a workload when asked, not afterwards: new and changed workloads stay as they are.
 - Safe mode can still break a workload. `allowPrivilegeEscalation: false` stops setuid binaries and

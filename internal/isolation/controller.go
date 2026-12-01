@@ -19,6 +19,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -291,6 +292,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&policyv1beta1.ClusterNetworkPolicy{}).
 		Watches(&appsv1.DaemonSet{}, handler.EnqueueRequestsFromMapFunc(r.allIsolations), builder.WithPredicates(isEnforcer)).
 		Watches(&corev1.Service{}, handler.EnqueueRequestsFromMapFunc(r.isolationsIn)).
+		// An eviction held by a PodDisruptionBudget can keep a reconcile busy for up to about 100
+		// seconds. With one worker, turning another isolation off would wait for it.
+		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
 		Complete(r)
 }
 
