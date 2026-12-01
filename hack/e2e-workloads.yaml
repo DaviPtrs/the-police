@@ -102,6 +102,20 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
+  name: b-headless
+  namespace: e2e-b
+spec:
+  # Headless: DNS answers with the pod addresses, so the client connects to a pod with no Service
+  # address in between.
+  clusterIP: None
+  selector:
+    app: b
+  ports:
+    - port: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
   name: b-nodeport
   namespace: e2e-b
 spec:

@@ -94,6 +94,7 @@ matrix() {
   expect "$pair" "a -> b, other node, tcp" e2e-a "$A" tcp "$B_FAR_IP:8080"
   expect "$pair" "a -> b, other node, udp" e2e-a "$A" udp "$B_FAR_IP:8081"
   expect "$pair" "a -> b, service" e2e-a "$A" tcp "b.e2e-b:8080"
+  expect "$pair" "a -> b, headless service" e2e-a "$A" tcp "b-headless.e2e-b:8080"
   expect "$pair" "b -> a, same node, tcp" e2e-b "$B_NEAR" tcp "$A_IP:8080"
   expect "$pair" "b -> a, other node, tcp" e2e-b "$B_FAR" tcp "$A_IP:8080"
   expect "$pair" "b -> a, other node, udp" e2e-b "$B_FAR" udp "$A_IP:8081"
@@ -146,6 +147,7 @@ echo "=== before any isolation, every path is open"
 # A Service rejects connections until its endpoints reach kube-proxy, which can lag behind the
 # rollout, and a rejected probe fails at once instead of waiting out its 3s timeout.
 until_state open e2e-a "$A" tcp "b.e2e-b:8080" || true
+until_state open e2e-a "$A" tcp "b-headless.e2e-b:8080" || true
 matrix open
 
 echo "=== a connection opened before an isolation survives it (known limit); eviction cuts it"
